@@ -1,0 +1,547 @@
+/* ================================================
+   CCS Sit-in Monitoring System - Main Stylesheet
+   ================================================ */
+
+/* ---------- Global ---------- */
+body {
+    font-family: Arial, sans-serif;
+    margin: 0;
+    padding: 0;
+    background: #000;
+}
+
+/* ---------- Video Background ---------- */
+#bgVideo {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    object-fit: cover;
+    z-index: 0;
+}
+
+/* ---------- Navbar ---------- */
+.navbar {
+    background: linear-gradient(to right, #0d1b4b, #1a3a6b, #1e6fbd);
+    position: relative;
+    z-index: 1050;
+}
+
+.navbar .dropdown-menu {
+    z-index: 1051;
+}
+
+.navbar-brand,
+.nav-link {
+    color: #fff !important;
+    font-weight: 500;
+}
+
+.nav-link:hover {
+    color: #d0d8e8 !important;
+}
+
+.navbar-logo {
+    padding-right: 10px;
+}
+
+.navbar-logo img {
+    height: 32px;
+    width: auto;
+}
+
+/* ---------- Login Page ---------- */
+.login-wrapper {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: calc(100vh - 56px);
+    padding: 30px 16px;
+    position: relative;
+    z-index: 2;
+}
+
+.logo-container {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 24px;
+}
+
+.logo-container img {
+    max-width: 360px;
+    width: 100%;
+}
+
+.login-card {
+    background: rgba(255, 255, 255, 0.93);
+    border-radius: 8px;
+    padding: 40px 50px;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
+    width: 100%;
+    max-width: 600px;
+    backdrop-filter: blur(6px);
+}
+
+/* ---------- Register Page ---------- */
+.register-wrapper {
+    background: rgba(255, 255, 255, 0.93);
+    max-width: 870px;
+    margin: 40px auto;
+    border-radius: 8px;
+    padding: 40px 50px;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
+    position: relative;
+    z-index: 2;
+    backdrop-filter: blur(6px);
+}
+
+.btn-back {
+    background-color: #dc3545;
+    color: #fff;
+    border: none;
+    border-radius: 4px;
+    padding: 5px 16px;
+    font-size: 14px;
+    position: absolute;
+    top: 15px;
+    left: 15px;
+    text-decoration: none;
+}
+
+.btn-back:hover {
+    background-color: #b02a37;
+    color: #fff;
+}
+
+h2.signup-title {
+    text-align: center;
+    font-size: 26px;
+    font-weight: 700;
+    margin-bottom: 25px;
+}
+
+.illustration {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.illustration img {
+    max-width: 220px;
+}
+
+/* ---------- Dashboard & Edit Profile ---------- */
+body.dashboard-page {
+    background-color: #f0f2f5;
+}
+
+.dashboard-card {
+    background: #fff;
+    border-radius: 10px;
+    padding: 40px;
+    box-shadow: 0 2px 12px rgba(0,0,0,0.08);
+}
+
+.edit-profile-card {
+    background: #fff;
+    border-radius: 10px;
+    padding: 40px;
+    box-shadow: 0 2px 12px rgba(0,0,0,0.08);
+}
+
+.section-heading {
+    font-weight: 700;
+    color: #1a3a6b;
+    border-bottom: 2px solid #e9ecef;
+    padding-bottom: 6px;
+    margin-bottom: 16px;
+}
+
+/* ---------- Shared Form Styles ---------- */
+.form-control,
+select.form-control {
+    border-radius: 4px;
+    border: 1px solid #ced4da;
+    padding: 10px 14px;
+    font-size: 14px;
+    height: 44px;
+    width: 100%;
+    background-color: #fff;
+    appearance: auto;
+}
+
+.form-control::placeholder {
+    color: #adb5bd;
+}
+
+.form-control:disabled {
+    background-color: #e9ecef;
+    cursor: not-allowed;
+}
+
+.form-label {
+    font-size: 13px;
+    color: #555;
+    margin-bottom: 4px;
+    font-weight: 500;
+}
+
+.form-group {
+    margin-bottom: 14px;
+}
+
+/* ---------- Buttons ---------- */
+.btn-login {
+    background: linear-gradient(to right, #6a0dad, #f5c518);
+    color: #fff;
+    border: none;
+    border-radius: 4px;
+    padding: 10px 40px;
+    font-size: 16px;
+    font-weight: 600;
+    width: 100%;
+    margin-top: 10px;
+}
+
+.btn-login:hover {
+    background: linear-gradient(to right, #550a9e, #e0b010);
+    color: #fff;
+}
+
+.btn-see-profile {
+    background: transparent;
+    color: #6a0dad;
+    border: 2px solid #6a0dad;
+    border-radius: 4px;
+    padding: 10px 40px;
+    font-size: 15px;
+    font-weight: 600;
+    width: 100%;
+    display: block;
+    text-align: center;
+    text-decoration: none;
+    transition: background 0.2s, color 0.2s;
+}
+
+.btn-see-profile:hover {
+    background: #6a0dad;
+    color: #fff;
+}
+
+.btn-register {
+    background: linear-gradient(to right, #6a0dad, #f5c518);
+    color: #fff;
+    border: none;
+    border-radius: 4px;
+    padding: 9px 30px;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.btn-register:hover {
+    background: linear-gradient(to right, #550a9e, #e0b010);
+    color: #fff;
+}
+
+.btn-save {
+    background: linear-gradient(to right, #6a0dad, #f5c518);
+    color: #fff;
+    border: none;
+    border-radius: 4px;
+    padding: 10px 36px;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.btn-save:hover {
+    background: linear-gradient(to right, #550a9e, #e0b010);
+    color: #fff;
+}
+
+.btn-edit-profile {
+    background: linear-gradient(to right, #6a0dad, #f5c518);
+    color: #fff;
+    border: none;
+    border-radius: 4px;
+    padding: 9px 24px;
+    font-size: 14px;
+    font-weight: 600;
+    text-decoration: none;
+    display: inline-block;
+}
+
+.btn-edit-profile:hover {
+    background: linear-gradient(to right, #550a9e, #e0b010);
+    color: #fff;
+}
+
+/* ---------- Misc ---------- */
+.forgot-password {
+    color: #555;
+    font-size: 14px;
+    text-decoration: none;
+}
+
+.forgot-password:hover {
+    text-decoration: underline;
+    color: #333;
+}
+
+.register-link {
+    color: #dc3545;
+    font-weight: bold;
+    text-decoration: none;
+}
+
+.register-link:hover {
+    text-decoration: underline;
+}
+
+/* ================================================
+   DARK MODE STYLES
+   ================================================ */
+
+body.dark-mode {
+    background: #1a1a1a;
+    color: #e0e0e0;
+}
+
+body.dark-mode .login-card,
+body.dark-mode .register-wrapper,
+body.dark-mode .dashboard-card,
+body.dark-mode .edit-profile-card,
+body.dark-mode .announcements-container,
+body.dark-mode .forum-container,
+body.dark-mode .panel-card,
+body.dark-mode .new-post-card,
+body.dark-mode .summary-card {
+    background: rgba(30, 30, 30, 0.95) !important;
+    color: #e0e0e0;
+    border-color: #404040;
+}
+
+body.dark-mode .dashboard-card table th,
+body.dark-mode .table thead th {
+    background: #2a2a2a !important;
+    color: #e0e0e0 !important;
+    border-color: #404040;
+}
+
+body.dark-mode .dashboard-card table td,
+body.dark-mode .table tbody td {
+    color: #e0e0e0;
+    border-color: #404040;
+}
+
+body.dark-mode .dashboard-card table tbody tr:hover td,
+body.dark-mode .table tbody tr:hover {
+    background: #2a2a2a !important;
+}
+
+body.dark-mode .form-control,
+body.dark-mode select.form-control {
+    background-color: #2a2a2a;
+    color: #e0e0e0;
+    border-color: #404040;
+}
+
+body.dark-mode .form-control::placeholder {
+    color: #808080;
+}
+
+body.dark-mode .form-control:focus {
+    background-color: #2a2a2a;
+    color: #e0e0e0;
+    border-color: #6a0dad;
+    box-shadow: 0 0 0 0.2rem rgba(106, 13, 173, 0.25);
+}
+
+body.dark-mode .form-label {
+    color: #e0e0e0;
+}
+
+body.dark-mode .alert-danger {
+    background: rgba(220, 53, 69, 0.2);
+    color: #ff6b6b;
+    border-color: #dc3545;
+}
+
+body.dark-mode .alert-success {
+    background: rgba(40, 167, 69, 0.2);
+    color: #51cf66;
+    border-color: #28a745;
+}
+
+body.dark-mode .announcement-item,
+body.dark-mode .post-item,
+body.dark-mode .res-card,
+body.dark-mode .summary-item {
+    background: #2a2a2a !important;
+    border-color: #404040;
+}
+
+body.dark-mode .announcement-content,
+body.dark-mode .post-content {
+    background: #1a1a1a;
+    color: #e0e0e0;
+    border-color: #404040;
+}
+
+body.dark-mode .profile-header {
+    border-color: #404040;
+}
+
+body.dark-mode .post-title,
+body.dark-mode .res-card-title,
+body.dark-mode .announcement-author,
+body.dark-mode .section-heading {
+    color: #6a0dad;
+}
+
+body.dark-mode .post-meta,
+body.dark-mode .res-card-meta,
+body.dark-mode .announcement-meta,
+body.dark-mode .session-time {
+    color: #a0a0a0;
+}
+
+body.dark-mode .summary-label {
+    color: #a0a0a0;
+}
+
+body.dark-mode .panel-empty {
+    color: #808080;
+}
+
+body.dark-mode .rules-intro {
+    background: #2a2a2a;
+    border-color: #404040;
+}
+
+body.dark-mode .rule-item,
+body.dark-mode .disciplinary-item {
+    border-color: #404040;
+    color: #e0e0e0;
+}
+
+body.dark-mode .rule-text,
+body.dark-mode .disciplinary-text {
+    color: #e0e0e0;
+}
+
+body.dark-mode .rule-sub-list li {
+    color: #d0d0d0;
+}
+
+body.dark-mode .disciplinary-section {
+    background: #2a2a2a;
+    border-color: #404040;
+}
+
+body.dark-mode .modal-content {
+    background: #1e1e1e;
+    color: #e0e0e0;
+    border-color: #404040;
+}
+
+body.dark-mode .modal-header {
+    background: #2a2a2a !important;
+    border-color: #404040 !important;
+}
+
+body.dark-mode .modal-footer {
+    border-color: #404040;
+}
+
+body.dark-mode .btn-close {
+    color: #e0e0e0;
+    filter: invert(1);
+}
+
+body.dark-mode .notif-toast {
+    background: #1e1e1e;
+    color: #e0e0e0;
+    border-left-color: #6a0dad;
+}
+
+body.dark-mode .notif-title {
+    color: #6a0dad;
+}
+
+body.dark-mode .notif-msg {
+    color: #d0d0d0;
+}
+
+body.dark-mode .dash-alert {
+    background: rgba(106, 13, 173, 0.15) !important;
+    border-color: #6a0dad !important;
+    color: #e0e0e0 !important;
+}
+
+body.dark-mode .dash-alert.active-sitin {
+    background: rgba(40, 167, 69, 0.1) !important;
+    border-color: #28a745 !important;
+    color: #51cf66 !important;
+}
+
+body.dark-mode .dash-alert.low-sessions {
+    background: rgba(255, 193, 7, 0.1) !important;
+    border-color: #ffc107 !important;
+    color: #ffd54f !important;
+}
+
+body.dark-mode .dash-alert.no-sessions {
+    background: rgba(220, 53, 69, 0.1) !important;
+    border-color: #dc3545 !important;
+    color: #ff6b6b !important;
+}
+
+body.dark-mode .badge-pending,
+body.dark-mode .badge-approved,
+body.dark-mode .badge-cancelled {
+    background: #2a2a2a !important;
+    border: 1px solid #404040 !important;
+}
+
+body.dark-mode .history-tbl thead th,
+body.dark-mode .sessions-tbl thead th {
+    background: #1a1a1a !important;
+    color: #e0e0e0 !important;
+}
+
+body.dark-mode .stat-card {
+    background: linear-gradient(135deg, #6a0dad 0%, #8b3a8b 100%);
+    box-shadow: 0 2px 10px rgba(106, 13, 173, 0.3);
+}
+
+/* Dark Mode Toggle Button */
+.btn-dark-mode {
+    background: transparent;
+    border: none;
+    color: #fff;
+    font-size: 18px;
+    cursor: pointer;
+    padding: 6px 8px;
+    transition: all 0.3s ease;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.btn-dark-mode:hover {
+    color: #f5c518;
+    transform: scale(1.1);
+}
+
+.dark-mode-label {
+    font-size: 13px;
+    font-weight: 500;
+    color: #fff;
+}
+
+body.dark-mode .dark-mode-label {
+    color: #f5c518;
+}
