@@ -69,111 +69,93 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <title>CCS Sit-in Monitoring System</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
-
 </head>
-<body>
+<body class="login-page">
 
-<!-- Video Background -->
-<video autoplay muted loop playsinline id="bgVideo">
-    <source src="<?= htmlspecialchars($video_url) ?>" type="video/mp4">
-</video>
-
-<!-- Navbar -->
-<nav class="navbar navbar-expand-lg">
-    <div class="container-fluid px-4">
-        <div class="navbar-logo">
+<!-- ── Navbar ── -->
+<nav class="navbar">
+    <div class="navbar-inner">
+        <div class="navbar-logos">
             <img src="images/ccs-logo.png" alt="CCS Logo">
+            <div class="navbar-v-divider"></div>
+            <img src="images/uc-logo.png" alt="UC Logo">
         </div>
-        <a class="navbar-brand" href="#">College of Computer Studies Sit-in Monitoring System</a>
-        <div class="ms-auto d-flex gap-3 align-items-center">
-            <a class="nav-link" href="#">Home</a>
-            <div class="nav-item dropdown">
-                <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown">Community</a>
-                <ul class="dropdown-menu">
-                    <li><a class="dropdown-item" href="#">Forum</a></li>
-                    <li><a class="dropdown-item" href="#">Announcements</a></li>
-                </ul>
-            </div>
-            <a class="nav-link" href="#">About</a>
-            <a class="nav-link" href="login.php">Login</a>
-            <a class="nav-link" href="register.php">Register</a>
-
-        </div>
+        <div class="navbar-v-divider" style="margin:0 8px;"></div>
+        <span class="navbar-brand-text">CCS <span class="gold-text">Sit-in</span> Monitoring</span>
+        <div class="navbar-spacer"></div>
+        <a href="login.php" class="nav-link-item">Login</a>
+        <a href="register.php" class="btn-nav-gold ms-1">Register</a>
     </div>
 </nav>
 
-<!-- Main Content -->
-<div class="login-wrapper">
+<!-- ── Main layout ── -->
+<div class="login-layout">
 
-    <!-- Logo -->
-    <div class="logo-container">
-        <img src="images/uc-logo.png" alt="University of Cebu Logo">
-    </div>
-
-    <!-- Login Form -->
-    <div class="login-card">
-
-        <?php if ($error): ?>
-            <div class="alert alert-danger py-2 mb-3"><?= htmlspecialchars($error) ?></div>
-        <?php endif; ?>
-
-        <form method="POST" action="login.php">
-            <div class="mb-3">
-                <input type="text" class="form-control" name="id_number"
-                       placeholder="Enter a valid id number"
-                       value="<?= htmlspecialchars($remembered_id) ?>" required>
-                <div class="form-label mt-1">ID Number</div>
-            </div>
-
-            <div class="mb-3">
-                <input type="password" class="form-control" name="password"
-                       placeholder="Enter password" required>
-                <div class="form-label mt-1">Password</div>
-            </div>
-
-            <div class="d-flex justify-content-between align-items-center mb-3">
-                <div class="form-check">
-                    <input class="form-check-input" type="checkbox" name="remember" id="remember">
-                    <label class="form-check-label" for="remember" style="font-size:14px;">Remember me</label>
-                </div>
-                <a href="forgot_password.php" class="forgot-password">Forgot password?</a>
-            </div>
-
-            <button type="submit" class="btn btn-login">Login</button>
-
-            <p class="text-center mt-3 mb-0" style="font-size:14px;">
-                Don't have an account? <a href="register.php" class="register-link">Register</a>
-            </p>
-        </form>
-    </div>
-
-</div>
-
-<?php if ($just_logged_out): ?>
-<!-- ══ Logout Success Toast ══ -->
-<div class="toast-container position-fixed bottom-0 end-0 p-3" style="z-index:9999;">
-    <div id="logoutToast" class="toast align-items-center text-bg-success border-0 shadow-lg" role="alert" aria-live="assertive" aria-atomic="true" data-bs-delay="4000">
-        <div class="d-flex">
-            <div class="toast-body" style="font-size:14px; font-weight:500;">
-                ✅ You have been successfully logged out.
-            </div>
-            <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
+    <!-- Left panel -->
+    <div class="login-left">
+        <div class="login-logos">
+            <img src="images/uc-logo.png" alt="University of Cebu">
+            <div class="login-logos-sep"></div>
+            <img src="images/ccs-logo.png" alt="CCS">
+        </div>
+        <div class="login-hero">
+            <h1>College of<br><span>Computer Studies</span><br>Sit-in Monitoring</h1>
+            <p>Track and manage your laboratory sit-in sessions at the University of Cebu.</p>
         </div>
     </div>
+
+    <!-- Right panel (form) -->
+    <div class="login-right">
+        <div class="login-form-wrap">
+            <h2>Welcome back</h2>
+            <p class="login-sub">Sign in to your student account</p>
+            <div class="login-gold-bar"></div>
+
+            <?php if ($error): ?>
+            <div class="dash-alert no-sessions mb-3">
+                <span>⚠️</span> <?= htmlspecialchars($error) ?>
+            </div>
+            <?php endif; ?>
+
+            <?php if ($just_logged_out): ?>
+            <div class="dash-alert active-sitin mb-3">
+                <span>✅</span> You have been successfully logged out.
+            </div>
+            <?php endif; ?>
+
+            <form method="POST" action="login.php">
+                <div class="form-group">
+                    <label class="form-label" for="id_number">ID Number</label>
+                    <input type="text" class="form-control" id="id_number" name="id_number"
+                           placeholder="e.g. 2021-00001"
+                           value="<?= htmlspecialchars($remembered_id) ?>" required>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="password">Password</label>
+                    <input type="password" class="form-control" id="password" name="password"
+                           placeholder="Enter your password" required>
+                </div>
+
+                <div class="d-flex justify-content-between align-items-center mb-4">
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" name="remember" id="remember">
+                        <label class="form-check-label" for="remember" style="font-size:13px;color:var(--text-muted);">Remember me</label>
+                    </div>
+                    <a href="forgot_password.php" class="forgot-password">Forgot password?</a>
+                </div>
+
+                <button type="submit" class="btn-login">Sign In</button>
+            </form>
+
+            <p class="login-footer-text mt-4">
+                Don't have an account? <a href="register.php">Create one</a>
+            </p>
+        </div>
+    </div>
+
 </div>
-<?php endif; ?>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-<script>
-    const vid = document.getElementById('bgVideo');
-    vid.play().catch(() => { vid.muted = true; vid.play(); });
-
-    <?php if ($just_logged_out): ?>
-    document.addEventListener('DOMContentLoaded', function () {
-        const toastEl = document.getElementById('logoutToast');
-        if (toastEl) new bootstrap.Toast(toastEl).show();
-    });
-    <?php endif; ?>
-</script>
 </body>
 </html>

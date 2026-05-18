@@ -32,6 +32,23 @@ if (isset($_SESSION['student_id'])) {
         $openCount = (int)$openStmt->fetchColumn();
 
         if ($openCount > 0) {
+            // Fetch the created_at timestamp for open sit-in sessions to calculate points
+            $sessStmt = $pdo->prepare("
+                SELECT created_at FROM sit_in_sessions
+                WHERE student_id = ? AND logged_out = 0
+            ");
+            $sessStmt->execute([$sid]);
+            $sessions = $sessStmt->fetchAll();
+
+            $totalPoints = 0;
+            foreach ($sessions as $sess) {
+                $elapsedSeconds = time() - strtotime($sess['created_at']);
+                if ($elapsedSeconds < 0) $elapsedSeconds = 0;
+                $elapsedMinutes = ceil($elapsedSeconds / 60);
+                // 10 base points + 1 point per minute of sit-in
+                $totalPoints += 10 + $elapsedMinutes;
+            }
+
             // Close all open sit-in records and capture how many were actually closed
             $closeStmt = $pdo->prepare("
                 UPDATE sit_in_sessions
@@ -48,9 +65,10 @@ if (isset($_SESSION['student_id'])) {
             $pdo->prepare("
                 UPDATE students
                 SET    active_sitin       = 0,
-                       remaining_sessions = GREATEST(remaining_sessions - ?, 0)
+                       remaining_sessions = GREATEST(remaining_sessions - ?, 0),
+                       points             = points + ?
                 WHERE  id = ?
-            ")->execute([$deduct, $sid]);
+            ")->execute([$deduct, $totalPoints, $sid]);
 
         } else {
             // No open sit-in — just clear the flag in case of drift

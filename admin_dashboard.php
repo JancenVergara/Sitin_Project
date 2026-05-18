@@ -37,6 +37,67 @@ if (isset($_GET['sitin_ajax'])) {
     exit;
 }
 
+// ── AJAX: student search for individual report export ─────────────────────────
+if (isset($_GET['report_search_ajax'])) {
+    $q    = '%' . trim($_GET['q'] ?? '') . '%';
+    $rows = $pdo->prepare("
+        SELECT id, id_number, first_name, middle_name, last_name, course, remaining_sessions
+        FROM students
+        WHERE id_number LIKE ? OR first_name LIKE ? OR last_name LIKE ?
+        LIMIT 10
+    ");
+    $rows->execute([$q, $q, $q]);
+    $out = [];
+    foreach ($rows->fetchAll() as $r) {
+        $out[] = [
+            'id'        => $r['id'],
+            'id_number' => $r['id_number'],
+            'name'      => trim($r['first_name'] . ' ' . ($r['middle_name'] ? $r['middle_name'] . ' ' : '') . $r['last_name']),
+            'course'    => $r['course'],
+            'remaining' => (int)$r['remaining_sessions'],
+        ];
+    }
+    header('Content-Type: application/json');
+    echo json_encode($out);
+    exit;
+}
+
+// ── AJAX: student sit-in history report CSV data ──────────────────────────────
+if (isset($_GET['student_csv_ajax'])) {
+    $studentId = (int)$_GET['student_id'];
+    $stmt = $pdo->prepare("
+        SELECT id, purpose, lab, pc_number, created_at, logged_out, logged_out_at,
+               TIMESTAMPDIFF(SECOND, created_at, COALESCE(logged_out_at, NOW())) AS duration_seconds
+        FROM sit_in_sessions
+        WHERE student_id = ?
+        ORDER BY created_at DESC
+    ");
+    $stmt->execute([$studentId]);
+    $sessions = $stmt->fetchAll();
+    
+    $out = [];
+    foreach ($sessions as $i => $s) {
+        $minutes = round($s['duration_seconds'] / 60);
+        $points  = $s['logged_out'] ? (10 + $minutes) : 0;
+        $hours   = round($s['duration_seconds'] / 3600, 2);
+        
+        $out[] = [
+            'num'           => $i + 1,
+            'lab'           => $s['lab'],
+            'pc'            => $s['pc_number'] ? 'PC ' . $s['pc_number'] : '—',
+            'purpose'       => $s['purpose'],
+            'created_at'    => date('Y-m-d g:i A', strtotime($s['created_at'])),
+            'logged_out_at' => $s['logged_out'] ? date('Y-m-d g:i A', strtotime($s['logged_out_at'])) : '—',
+            'status'        => $s['logged_out'] ? 'Done' : 'Active',
+            'duration'      => $hours . ' hrs',
+            'points'        => $points
+        ];
+    }
+    header('Content-Type: application/json');
+    echo json_encode($out);
+    exit;
+}
+
 // ── Ensure remaining_sessions column exists on students ──────────────────────
 try {
     $pdo->exec("ALTER TABLE students ADD COLUMN remaining_sessions INT NOT NULL DEFAULT 30");
@@ -46,6 +107,26 @@ try {
 try {
     $pdo->exec("ALTER TABLE students ADD COLUMN active_sitin TINYINT(1) NOT NULL DEFAULT 0");
 } catch (PDOException $e) { /* already exists */ }
+
+// ── Ensure points column exists on students ──────────────────────────────────
+try {
+    $pdo->exec("ALTER TABLE students ADD COLUMN points INT NOT NULL DEFAULT 0");
+} catch (PDOException $e) { /* already exists */ }
+
+// ── Ensure feedbacks table exists ────────────────────────────────────────────
+try {
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS feedbacks (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            student_id INT NOT NULL,
+            category VARCHAR(50) NOT NULL,
+            message TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            status VARCHAR(20) NOT NULL DEFAULT 'unread',
+            FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+    ");
+} catch (PDOException $e) {}
 
 // ── Ensure lab column exists on sit_in_sessions (for existing installs) ─────
 try {
@@ -74,11 +155,19 @@ try {
     $pdo->exec("ALTER TABLE sit_in_sessions ADD COLUMN logged_out_at DATETIME DEFAULT NULL");
 } catch (PDOException $e) { /* already exists */ }
 
+// ── Ensure pc_number column exists ───────────────────────────────────────────
+try {
+    $pdo->exec("ALTER TABLE sit_in_sessions ADD COLUMN pc_number TINYINT UNSIGNED NULL DEFAULT NULL");
+} catch (PDOException $e) { /* already exists */ }
+
 // ── Handle Sit-in Form Submission (POST) ─────────────────────────────────────
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['sitin_student_id'])) {
-    $sid     = (int)($_POST['sitin_student_id'] ?? 0);
-    $purpose = trim($_POST['purpose'] ?? '');
-    $lab     = trim($_POST['lab']     ?? '');
+    $sid      = (int)($_POST['sitin_student_id'] ?? 0);
+    $purpose  = trim($_POST['purpose']   ?? '');
+    $lab      = trim($_POST['lab']       ?? '');
+    $pc_num   = isset($_POST['pc_number']) && $_POST['pc_number'] !== ''
+                ? (int)$_POST['pc_number'] : null;
+    $pc_num   = ($pc_num >= 1 && $pc_num <= 50) ? $pc_num : null;
 
     if ($sid > 0 && $purpose !== '' && $lab !== '') {
         // Check remaining sessions AND active sit-in status
@@ -92,8 +181,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['sitin_student_id'])) 
             $sitin_error = 'This student is currently sitting in and cannot sit in again until they log out.';
         } elseif ($rem > 0) {
             // Insert sit-in record — session is deducted only when the student logs out
-            $pdo->prepare("INSERT INTO sit_in_sessions (student_id, purpose, lab) VALUES (?, ?, ?)")
-                ->execute([$sid, $purpose, $lab]);
+            $pdo->prepare("INSERT INTO sit_in_sessions (student_id, purpose, lab, pc_number) VALUES (?, ?, ?, ?)")
+                ->execute([$sid, $purpose, $lab, $pc_num]);
             $pdo->prepare("UPDATE students SET active_sitin = 1 WHERE id = ?")
                 ->execute([$sid]);
             $sitin_success = 'Sit-in recorded successfully. Session will be deducted upon logout.';
@@ -120,19 +209,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['sitin_student_id'])) 
 // ── Handle Admin Sit-in Log Out (POST) ───────────────────────────────────────
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['sitin_logout_id'])) {
     $logout_id = (int)$_POST['sitin_logout_id'];
+    
+    // Fetch the created_at timestamp for the active sit-in session to calculate points
+    $sessStmt = $pdo->prepare("
+        SELECT created_at FROM sit_in_sessions
+        WHERE student_id = ? AND logged_out = 0
+        ORDER BY created_at DESC LIMIT 1
+    ");
+    $sessStmt->execute([$logout_id]);
+    $sess = $sessStmt->fetch();
+
+    $pointsEarned = 10; // Default base points
+    if ($sess) {
+        $elapsedSeconds = time() - strtotime($sess['created_at']);
+        if ($elapsedSeconds < 0) $elapsedSeconds = 0;
+        $elapsedMinutes = ceil($elapsedSeconds / 60);
+        // 10 base points + 1 point per minute of sit-in
+        $pointsEarned = 10 + $elapsedMinutes;
+    }
+
     // Mark the active sit-in record as logged out
     $pdo->prepare("
         UPDATE sit_in_sessions
         SET logged_out = 1, logged_out_at = NOW()
         WHERE student_id = ? AND logged_out = 0
     ")->execute([$logout_id]);
-    // Deduct session now that the student has finished sitting in
+    
+    // Deduct session and award points!
     $pdo->prepare("
         UPDATE students
         SET active_sitin = 0,
-            remaining_sessions = GREATEST(remaining_sessions - 1, 0)
+            remaining_sessions = GREATEST(remaining_sessions - 1, 0),
+            points = points + ?
         WHERE id = ?
-    ")->execute([$logout_id]);
+    ")->execute([$pointsEarned, $logout_id]);
+    
     $qs = http_build_query(['tab' => 'students', 'search' => $_GET['search'] ?? '', 'course' => $_GET['course'] ?? '', 'year' => $_GET['year'] ?? '', 'page' => $_GET['page'] ?? 1]);
     header("Location: admin_dashboard.php?$qs&sitin_logout=1");
     exit;
@@ -264,16 +375,49 @@ if ($open_student > 0) {
 
 $total_students = (int)$pdo->query("SELECT COUNT(*) FROM students")->fetchColumn();
 
-// ── Ensure announcements table exists ────────────────────────────────────────
+// ── Ensure announcements table exists & has correct columns ──────────────────
 $pdo->exec("
     CREATE TABLE IF NOT EXISTS announcements (
         id         INT AUTO_INCREMENT PRIMARY KEY,
-        title      VARCHAR(200) NOT NULL,
+        title      VARCHAR(200) NOT NULL DEFAULT 'Announcement',
         body       TEXT NOT NULL,
         created_by VARCHAR(100) NOT NULL DEFAULT 'Administrator',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
 ");
+
+// Verify and add missing columns to ensure backwards compatibility with legacy database
+$annCols = $pdo->query("SHOW COLUMNS FROM announcements")->fetchAll(PDO::FETCH_COLUMN);
+if (!in_array('title', $annCols)) {
+    $pdo->exec("ALTER TABLE announcements ADD COLUMN title VARCHAR(200) NOT NULL DEFAULT 'Announcement'");
+}
+if (!in_array('body', $annCols)) {
+    if (in_array('content', $annCols)) {
+        // If 'content' exists, copy its value to 'body' after creating it
+        $pdo->exec("ALTER TABLE announcements ADD COLUMN body TEXT NULL");
+        $pdo->exec("UPDATE announcements SET body = content WHERE body IS NULL OR body = ''");
+    } else {
+        $pdo->exec("ALTER TABLE announcements ADD COLUMN body TEXT NOT NULL");
+    }
+}
+if (!in_array('created_by', $annCols)) {
+    if (in_array('admin_name', $annCols)) {
+        $pdo->exec("ALTER TABLE announcements ADD COLUMN created_by VARCHAR(100) NOT NULL DEFAULT 'Administrator'");
+        $pdo->exec("UPDATE announcements SET created_by = admin_name");
+    } else {
+        $pdo->exec("ALTER TABLE announcements ADD COLUMN created_by VARCHAR(100) NOT NULL DEFAULT 'Administrator'");
+    }
+}
+
+// Synchronize legacy and standardized columns to guarantee complete parity across all pages
+if (in_array('content', $annCols)) {
+    $pdo->exec("UPDATE announcements SET content = body WHERE (content IS NULL OR TRIM(content) = '') AND body IS NOT NULL AND TRIM(body) != ''");
+    $pdo->exec("UPDATE announcements SET body = content WHERE (body IS NULL OR TRIM(body) = '') AND content IS NOT NULL AND TRIM(content) != ''");
+}
+if (in_array('admin_name', $annCols)) {
+    $pdo->exec("UPDATE announcements SET admin_name = created_by WHERE (admin_name IS NULL OR TRIM(admin_name) = '') AND created_by IS NOT NULL AND TRIM(created_by) != ''");
+    $pdo->exec("UPDATE announcements SET created_by = admin_name WHERE (created_by IS NULL OR TRIM(created_by) = '') AND admin_name IS NOT NULL AND TRIM(admin_name) != ''");
+}
 
 // ── Handle Announcement Submission ───────────────────────────────────────────
 $ann_success = '';
@@ -284,8 +428,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ann_title'])) {
     if ($ann_title === '' || $ann_body === '') {
         $ann_error = 'Please fill in both the title and body.';
     } else {
-        $pdo->prepare("INSERT INTO announcements (title, body, created_by) VALUES (?, ?, ?)")
-            ->execute([$ann_title, $ann_body, $adminName]);
+        // Fetch all columns in the announcements table to support both legacy and standardized schemas
+        $annCols = $pdo->query("SHOW COLUMNS FROM announcements")->fetchAll(PDO::FETCH_COLUMN);
+        
+        $insertCols = ['title', 'body', 'created_by'];
+        $insertVals = [$ann_title, $ann_body, $adminName];
+        
+        if (in_array('content', $annCols)) {
+            $insertCols[] = 'content';
+            $insertVals[] = $ann_body;
+        }
+        if (in_array('admin_name', $annCols)) {
+            $insertCols[] = 'admin_name';
+            $insertVals[] = $adminName;
+        }
+        
+        $placeholders = array_fill(0, count($insertCols), '?');
+        $sql = "INSERT INTO announcements (" . implode(', ', $insertCols) . ") VALUES (" . implode(', ', $placeholders) . ")";
+        
+        $pdo->prepare($sql)->execute($insertVals);
         header("Location: admin_dashboard.php?tab=dashboard&ann_posted=1");
         exit;
     }
@@ -314,6 +475,10 @@ $pdo->exec("
 // ── Ensure updated_at column exists for notification tracking ─────────────────
 try {
     $pdo->exec("ALTER TABLE reservations ADD COLUMN updated_at TIMESTAMP NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP");
+} catch (PDOException $e) { /* already exists */ }
+// ── Ensure pc_number column exists on reservations ────────────────────────────
+try {
+    $pdo->exec("ALTER TABLE reservations ADD COLUMN pc_number TINYINT UNSIGNED NULL DEFAULT NULL");
 } catch (PDOException $e) { /* already exists */ }
 // ── Migrate old schema: add reserved_at if missing (date+time_slot → reserved_at) ─
 try {
@@ -449,6 +614,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['res_action'], $_POST[
     header("Location: admin_dashboard.php?tab=reservations&res_updated=1");
     exit;
 }
+// ── Handle Feedback Actions ──────────────────────────────────────────────────
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['fb_action'])) {
+    $fbId = (int)$_POST['fb_id'];
+    $act  = $_POST['fb_action'];
+    if ($act === 'read') {
+        $pdo->prepare("UPDATE feedbacks SET status='read' WHERE id=?")->execute([$fbId]);
+        header("Location: admin_dashboard.php?tab=feedback_reports&fb_read=1");
+        exit;
+    } elseif ($act === 'delete') {
+        $pdo->prepare("DELETE FROM feedbacks WHERE id=?")->execute([$fbId]);
+        header("Location: admin_dashboard.php?tab=feedback_reports&fb_deleted=1");
+        exit;
+    }
+}
 
 // ── Fetch lab software grouped by lab ────────────────────────────────────────
 $labSoftwareRows = $pdo->query("SELECT * FROM lab_software ORDER BY lab ASC, name ASC")->fetchAll();
@@ -490,14 +669,18 @@ $courseStats = $pdo->query("
     GROUP BY s.course ORDER BY cnt DESC
 ")->fetchAll();
 
-// Leaderboard — top students by sit-in count
+// Leaderboard — top students ranked by: Score = (Points * 0.5) + (Hours * 0.3) + (Sessions * 0.2)
 $leaderboard = $pdo->query("
-    SELECT s.first_name, s.last_name, s.id_number, s.course, s.course_level,
-           COUNT(ss.id) AS sitin_count
+    SELECT s.first_name, s.last_name, s.id_number, s.course, s.course_level, s.points,
+           SUM(CASE WHEN ss.logged_out = 1 THEN 1 ELSE 0 END) AS sitin_count,
+           COALESCE(SUM(CASE WHEN ss.logged_out = 1 THEN TIMESTAMPDIFF(SECOND, ss.created_at, ss.logged_out_at) ELSE 0 END), 0) / 3600.0 AS total_hours,
+           (s.points * 0.5) + 
+           (COALESCE(SUM(CASE WHEN ss.logged_out = 1 THEN TIMESTAMPDIFF(SECOND, ss.created_at, ss.logged_out_at) ELSE 0 END), 0) / 3600.0 * 0.3) + 
+           (SUM(CASE WHEN ss.logged_out = 1 THEN 1 ELSE 0 END) * 0.2) AS leaderboard_score
     FROM sit_in_sessions ss
     JOIN students s ON s.id = ss.student_id
     GROUP BY s.id
-    ORDER BY sitin_count DESC
+    ORDER BY leaderboard_score DESC, s.points DESC
     LIMIT 20
 ")->fetchAll();
 
@@ -551,6 +734,21 @@ $sitinRecords = $pdo->query("
     ORDER BY ss.created_at DESC
     LIMIT $rec_per_page OFFSET $rec_offset
 ")->fetchAll();
+// ── Fetch feedbacks (for tab) ────────────────────────────────────────────────
+$feedbacks = [];
+try {
+    $feedbacks = $pdo->query("
+        SELECT f.id, f.category, f.message, f.created_at, f.status,
+               s.first_name, s.last_name, s.id_number, s.course
+        FROM feedbacks f
+        JOIN students s ON s.id = f.student_id
+        ORDER BY f.created_at DESC
+    ")->fetchAll();
+} catch (PDOException $e) {}
+
+// ── Fetch counts for sidebar badges ───────────────────────────────────────────
+$pendingReservationsCount = (int)$pdo->query("SELECT COUNT(*) FROM reservations WHERE status='pending'")->fetchColumn();
+$currentSitinsCount = count($currentSitins);
 
 // Active tab
 $active_tab = $_GET['tab'] ?? 'students';
@@ -568,318 +766,26 @@ function yearSuffix(int $n): string {
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
     <style>
-        body.dashboard-page { background: transparent; }
-
-        /* ── Sidebar ── */
-        .admin-layout { display: flex; min-height: calc(100vh - 56px); position: relative; z-index: 2; }
-
-        .sidebar {
-            width: 230px; flex-shrink: 0;
-            background: rgba(26, 58, 107, 0.96);
-            backdrop-filter: blur(10px);
-            padding: 24px 0 16px;
-            display: flex; flex-direction: column;
-        }
-
-        .sidebar-brand {
-            text-align: center; color: #fff; font-size: 13px; font-weight: 700;
-            padding: 0 20px 20px;
-            border-bottom: 1px solid rgba(255,255,255,.15);
-            margin-bottom: 12px; line-height: 1.4;
-        }
-        .sidebar-brand span {
-            display: block; font-size: 10px; font-weight: 400;
-            color: rgba(255,255,255,.6); margin-top: 3px;
-            text-transform: uppercase; letter-spacing: 1px;
-        }
-
-        .sidebar-nav { list-style: none; padding: 0; margin: 0; flex: 1; }
-        .sidebar-nav li a {
-            display: flex; align-items: center; gap: 10px;
-            padding: 11px 22px; color: rgba(255,255,255,.78);
-            text-decoration: none; font-size: 14px;
-            transition: background .15s, color .15s;
-        }
-        .sidebar-nav li a:hover,
-        .sidebar-nav li a.active { background: rgba(255,255,255,.12); color: #fff; }
-        .sidebar-nav li a .nav-icon { font-size: 16px; }
-
-        .sidebar-footer {
-            padding: 16px 22px 8px;
-            border-top: 1px solid rgba(255,255,255,.15);
-        }
-        .sidebar-footer a {
-            color: rgba(255,255,255,.6); font-size: 13px;
-            text-decoration: none; display: flex; align-items: center; gap: 8px;
-        }
-        .sidebar-footer a:hover { color: #fff; }
-
-        /* ── Main content ── */
-        .admin-main { flex: 1; padding: 28px 32px; overflow-x: auto; }
-
-        /* ── Stat cards ── */
-        .stat-card {
-            background: rgba(255,255,255,.93); backdrop-filter: blur(8px);
-            border-radius: 10px; padding: 22px 26px;
-            display: flex; align-items: center; gap: 18px;
-            box-shadow: 0 2px 12px rgba(0,0,0,.08);
-        }
-        .stat-icon {
-            width: 52px; height: 52px; border-radius: 12px;
-            display: flex; align-items: center; justify-content: center;
-            font-size: 24px; flex-shrink: 0;
-        }
-        .stat-icon.blue   { background: #e8f0fe; }
-        .stat-icon.purple { background: #f3e8fd; }
-        .stat-icon.gold   { background: #fef9e7; }
-        .stat-val  { font-size: 28px; font-weight: 700; color: #1a3a6b; line-height: 1; }
-        .stat-lbl  { font-size: 13px; color: #777; margin-top: 4px; }
-
-        /* ── Search panel ── */
-        .search-panel {
-            background: rgba(255,255,255,.93); backdrop-filter: blur(8px);
-            border-radius: 10px; padding: 22px 26px;
-            box-shadow: 0 2px 12px rgba(0,0,0,.08);
-        }
-        .search-panel h6 { font-weight: 700; color: #1a3a6b; margin-bottom: 16px; font-size: 16px; }
-
-        /* ── Table ── */
-        .student-table-wrap {
-            background: rgba(255,255,255,.93); backdrop-filter: blur(8px);
-            border-radius: 10px; box-shadow: 0 2px 12px rgba(0,0,0,.08); overflow: hidden;
-        }
-        .table-header-bar {
-            display: flex; align-items: center; justify-content: space-between;
-            padding: 16px 22px; border-bottom: 1px solid #f0f0f0;
-        }
-        .table-title  { font-weight: 700; font-size: 15px; color: #1a3a6b; }
-        .result-count { font-size: 12px; color: #888; }
-
-        table.students-tbl { margin: 0; }
-        table.students-tbl thead th {
-            background: #1a3a6b; color: #fff; font-size: 12.5px;
-            font-weight: 600; padding: 12px 16px; border: none; white-space: nowrap;
-        }
-        table.students-tbl tbody tr:hover { background: #f5f0ff; }
-        table.students-tbl tbody td {
-            font-size: 13.5px; padding: 11px 16px;
-            vertical-align: middle; color: #333;
-        }
-
-        .student-avatar-sm {
-            width: 36px; height: 36px; border-radius: 50%;
-            object-fit: cover; border: 2px solid #6a0dad;
-        }
-        .student-initials-sm {
-            width: 36px; height: 36px; border-radius: 50%;
-            background: linear-gradient(135deg, #6a0dad, #f5c518);
-            display: inline-flex; align-items: center; justify-content: center;
-            font-size: 13px; font-weight: 700; color: #fff; flex-shrink: 0;
-        }
-
-        .badge-course { background:#e8f0fe; color:#1a3a6b; font-size:11px; font-weight:700; padding:3px 9px; border-radius:20px; }
-        .badge-year   { background:#f3e8fd; color:#6a0dad; font-size:11px; font-weight:700; padding:3px 9px; border-radius:20px; }
-        .badge-sessions-ok  { background:#d4edda; color:#155724; font-size:11px; font-weight:700; padding:3px 9px; border-radius:20px; }
-        .badge-sessions-low { background:#fff3cd; color:#856404; font-size:11px; font-weight:700; padding:3px 9px; border-radius:20px; }
-        .badge-sessions-out { background:#f8d7da; color:#721c24; font-size:11px; font-weight:700; padding:3px 9px; border-radius:20px; }
-
-        /* Pagination */
-        .pagination .page-link { color: #1a3a6b; font-size: 13px; }
-        .pagination .page-item.active .page-link { background: #1a3a6b; border-color: #1a3a6b; color: #fff; }
-
-        /* ── View modal ── */
-        .modal-student-name { font-size: 20px; font-weight: 700; color: #1a3a6b; }
-        .info-row { display: flex; gap: 8px; margin-bottom: 9px; font-size: 14px; }
-        .info-label { font-weight: 600; color: #555; min-width: 130px; }
-        .info-value { color: #222; }
-
-        /* ── Sit-in form section ── */
-        .sitin-section {
-            margin-top: 20px;
-            padding-top: 18px;
-            border-top: 2px solid #e9ecef;
-        }
-        .sitin-section h6 {
-            font-weight: 700; color: #1a3a6b; font-size: 15px; margin-bottom: 14px;
-        }
-        .sessions-badge-lg {
-            display: inline-flex; align-items: center; gap: 6px;
-            font-size: 13px; font-weight: 600; padding: 6px 14px;
-            border-radius: 20px; margin-bottom: 14px;
-        }
-        .sessions-badge-lg.ok  { background: #d4edda; color: #155724; }
-        .sessions-badge-lg.low { background: #fff3cd; color: #856404; }
-        .sessions-badge-lg.out { background: #f8d7da; color: #721c24; }
-        .btn-sitin {
-            background: linear-gradient(to right, #6a0dad, #f5c518);
-            color: #fff; border: none; border-radius: 4px;
-            padding: 9px 24px; font-size: 14px; font-weight: 600; width: 100%;
-        }
-        .btn-sitin:hover { background: linear-gradient(to right, #550a9e, #e0b010); color: #fff; }
-        .btn-sitin:disabled { opacity: .55; cursor: not-allowed; }
-
-        /* ── Dashboard Overview Panel ── */
-        .overview-grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 20px;
-            margin-bottom: 24px;
-        }
-        @media (max-width: 900px) { .overview-grid { grid-template-columns: 1fr; } }
-
-        .panel-card {
-            background: rgba(255,255,255,.93); backdrop-filter: blur(8px);
-            border-radius: 10px; padding: 22px 24px;
-            box-shadow: 0 2px 12px rgba(0,0,0,.08);
-        }
-        .panel-card h6 {
-            font-weight: 700; color: #1a3a6b; font-size: 15px;
-            margin-bottom: 16px; border-bottom: 2px solid #e9ecef; padding-bottom: 8px;
-        }
-
-        .breakdown-row {
-            display: flex; align-items: center; justify-content: space-between;
-            padding: 7px 0; border-bottom: 1px solid #f0f0f0; font-size: 13.5px;
-        }
-        .breakdown-row:last-child { border-bottom: none; }
-        .breakdown-bar-wrap { flex: 1; margin: 0 12px; background: #e9ecef; border-radius: 4px; height: 8px; }
-        .breakdown-bar { height: 8px; border-radius: 4px; background: linear-gradient(to right, #6a0dad, #f5c518); }
-        .breakdown-count { font-weight: 700; color: #1a3a6b; min-width: 32px; text-align: right; }
-
-        .recent-sitin-table th { background: #1a3a6b; color: #fff; font-size: 12px; padding: 9px 12px; }
-        .recent-sitin-table td { font-size: 13px; padding: 8px 12px; vertical-align: middle; }
-        .recent-sitin-table tr:hover td { background: #f5f0ff; }
-
-        /* ── Announcement Form ── */
-        .ann-form-card {
-            background: rgba(255,255,255,.93); backdrop-filter: blur(8px);
-            border-radius: 10px; padding: 26px 30px;
-            box-shadow: 0 2px 12px rgba(0,0,0,.08);
-            margin-bottom: 22px;
-        }
-        .ann-form-card h6 { font-weight: 700; color: #1a3a6b; font-size: 15px; margin-bottom: 16px; }
-
-        .ann-item {
-            background: rgba(255,255,255,.93); backdrop-filter: blur(8px);
-            border-radius: 10px; padding: 18px 22px;
-            box-shadow: 0 2px 8px rgba(0,0,0,.06);
-            margin-bottom: 14px; border-left: 4px solid #6a0dad;
-        }
-        .ann-item-title { font-weight: 700; color: #1a3a6b; font-size: 15px; }
-        .ann-item-meta  { font-size: 12px; color: #888; margin: 3px 0 8px; }
-        .ann-item-body  { font-size: 14px; color: #333; white-space: pre-wrap; }
-
-        /* ── Navbar Sit-in Button ── */
-        .btn-sitin-nav {
-            background: linear-gradient(to right, #6a0dad, #f5c518);
-            color: #fff; border: none; border-radius: 6px;
-            padding: 6px 18px; font-size: 14px; font-weight: 600;
-            transition: opacity .15s;
-        }
-        .btn-sitin-nav:hover { opacity: .88; color: #fff; }
-
-        /* ── Navbar Sit-in Modal ── */
-        #navSitinModal .student-result-card {
-            background: #f5f0ff; border-radius: 8px; padding: 12px 16px;
-            margin-top: 12px; border-left: 4px solid #6a0dad; font-size: 13.5px;
-        }
-
-        /* ── Reports Tab ── */
-        .report-card {
-            background: rgba(255,255,255,.93); backdrop-filter: blur(8px);
-            border-radius: 10px; padding: 28px 30px;
-            box-shadow: 0 2px 12px rgba(0,0,0,.08);
-            border-left: 4px solid #6a0dad;
-            transition: box-shadow .2s;
-        }
-        .report-card:hover { box-shadow: 0 4px 20px rgba(106,13,173,.15); }
-        .report-card h6 { font-weight: 700; color: #1a3a6b; font-size: 15px; margin-bottom: 8px; }
-        .report-card p  { font-size: 13px; color: #666; margin-bottom: 16px; }
-        .btn-report { background: linear-gradient(135deg,#6a0dad,#f5c518); color:#fff; border:none;
-                      border-radius:6px; padding:8px 20px; font-size:13.5px; font-weight:600; }
-        .btn-report:hover { opacity:.88; color:#fff; }
-
-        /* ── Leaderboard ── */
-        .lb-medal-1 { background: linear-gradient(135deg,#ffd700,#ffb700); color:#7a5800; }
-        .lb-medal-2 { background: linear-gradient(135deg,#c0c0c0,#a8a8a8); color:#444; }
-        .lb-medal-3 { background: linear-gradient(135deg,#cd7f32,#b06020); color:#fff; }
-        .lb-rank-badge {
-            width:30px; height:30px; border-radius:50%; display:inline-flex;
-            align-items:center; justify-content:center; font-size:13px; font-weight:700;
-            background:#e9ecef; color:#555;
-        }
-
-        /* ── Analytics bar chart ── */
-        .analytics-bar-wrap { display:flex; align-items:flex-end; gap:4px; height:140px; margin-top:10px; }
-        .analytics-bar-col  { display:flex; flex-direction:column; align-items:center; flex:1; }
-        .analytics-bar      { width:100%; border-radius:4px 4px 0 0;
-                              background:linear-gradient(to top,#6a0dad,#f5c518); min-height:4px; }
-        .analytics-bar-label{ font-size:10px; color:#888; margin-top:4px; transform:rotate(-45deg);
-                               transform-origin:top left; white-space:nowrap; }
-
-        /* ── Toggle switch ── */
-        .toggle-switch { position:relative; display:inline-block; width:52px; height:28px; }
-        .toggle-switch input { opacity:0; width:0; height:0; }
-        .toggle-slider {
-            position:absolute; cursor:pointer; top:0; left:0; right:0; bottom:0;
-            background:#ccc; border-radius:28px; transition:.3s;
-        }
-        .toggle-slider:before {
-            content:""; position:absolute; width:20px; height:20px;
-            left:4px; bottom:4px; background:#fff; border-radius:50%; transition:.3s;
-        }
-        input:checked + .toggle-slider { background:#28a745; }
-        input:checked + .toggle-slider:before { transform:translateX(24px); }
-
-        /* ── Software upload ── */
-        .sw-card {
-            background:rgba(255,255,255,.93); backdrop-filter:blur(8px);
-            border-radius:10px; padding:18px 20px;
-            box-shadow:0 2px 8px rgba(0,0,0,.08);
-            border-left:4px solid #1a3a6b; margin-bottom:12px;
-            display:flex; align-items:center; justify-content:space-between; gap:12px;
-        }
-        .sw-icon { font-size:28px; }
-        .sw-name { font-weight:700; color:#1a3a6b; font-size:14px; }
-        .sw-meta { font-size:12px; color:#888; }
-
-        /* ── AI Recommend ── */
-        .ai-card {
-            background:rgba(255,255,255,.93); backdrop-filter:blur(8px);
-            border-radius:10px; padding:28px 30px;
-            box-shadow:0 2px 12px rgba(0,0,0,.08);
-        }
-        .ai-response {
-            background:#f5f0ff; border-left:4px solid #6a0dad;
-            border-radius:8px; padding:18px 20px;
-            font-size:14px; color:#333; line-height:1.8; white-space:pre-wrap;
-        }
-        .ai-thinking { color:#888; font-size:13px; font-style:italic; }
+        .ai-thinking { color:var(--text-muted); font-size:13px; font-style:italic; }
     </style>
 </head>
 <body class="dashboard-page">
 
-<!-- Video Background -->
-<video autoplay muted loop playsinline id="bgVideo">
-    <source src="https://motionbgs.com/media/997/windows-colorful-waves.1920x1080.mp4" type="video/mp4">
-</video>
-
-<!-- Navbar -->
-<nav class="navbar navbar-expand-lg">
-    <div class="container-fluid px-4">
-        <div class="navbar-logo">
+<!-- ── Navbar ── -->
+<nav class="navbar">
+    <div class="navbar-inner">
+        <div class="navbar-logos">
             <img src="images/ccs-logo.png" alt="CCS Logo">
+            <div class="navbar-v-divider"></div>
+            <img src="images/uc-logo.png" alt="UC Logo">
         </div>
-        <a class="navbar-brand" href="#">College of Computer Studies Sit-in Monitoring System</a>
-        <div class="ms-auto d-flex gap-3 align-items-center">
-            <button class="btn btn-sitin-nav" data-bs-toggle="modal" data-bs-target="#navSitinModal">
-                🪑 Sit-in
-            </button>
-            <span class="nav-link" style="opacity:.8;font-size:13px;">
-                🛡️ <?= htmlspecialchars($adminName) ?>
-            </span>
-            <a class="nav-link" href="admin_logout.php">🚪 Logout</a>
-        </div>
+        <div class="navbar-v-divider" style="margin:0 8px;"></div>
+        <span class="navbar-brand-text">CCS <span class="gold-text">Sit-in</span> Monitoring <span style="opacity:.4;margin:0 4px;">·</span> <span style="color:rgba(255,255,255,.55);font-size:12px;font-weight:400;">Admin</span></span>
+        <div class="navbar-spacer"></div>
+        <button class="btn-nav-action" data-bs-toggle="modal" data-bs-target="#navSitinModal">🪑 Sit-in</button>
+        <span class="nav-link-item" style="pointer-events:none;opacity:.7;">🛡️ <?= htmlspecialchars($adminName) ?></span>
+        <a class="btn-nav-action" href="admin_logout.php">🚪 Logout</a>
+        <button class="btn-dark-mode ms-2" id="darkToggle" title="Toggle dark mode">🌙</button>
     </div>
 </nav>
 
@@ -887,21 +793,36 @@ function yearSuffix(int $n): string {
 
     <!-- ══ Sidebar ══ -->
     <aside class="sidebar">
-        <div class="sidebar-brand">
-            🛡️ Admin Panel
-            <span>CCS Sit-in Monitor</span>
+        <div class="sidebar-header">
+            <img src="images/ccs-logo.png" alt="CCS">
+            <div class="sidebar-brand">Admin Panel<span>CCS Sit-in Monitor</span></div>
         </div>
         <ul class="sidebar-nav">
             <li><a href="admin_dashboard.php?tab=dashboard"      class="<?= $active_tab === 'dashboard'      ? 'active' : '' ?>"><span class="nav-icon">🏠</span> Dashboard</a></li>
             <li><a href="admin_dashboard.php?tab=students"        class="<?= $active_tab === 'students'        ? 'active' : '' ?>"><span class="nav-icon">👥</span> Students</a></li>
-            <li><a href="admin_dashboard.php?tab=current_sitin"   class="<?= $active_tab === 'current_sitin'   ? 'active' : '' ?>"><span class="nav-icon">🟢</span> Current Sit-in</a></li>
+            <li><a href="admin_dashboard.php?tab=current_sitin"   class="<?= $active_tab === 'current_sitin'   ? 'active' : '' ?>">
+                    <span class="nav-icon">🟢</span> Current Sit-in
+                    <?php if ($currentSitinsCount > 0): ?>
+                    <span style="margin-left: auto; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 10px; background: #16a34a; color: #fff; line-height: 1;">
+                        <?= $currentSitinsCount ?>
+                    </span>
+                    <?php endif; ?>
+                </a>
+            </li>
             <li><a href="admin_dashboard.php?tab=sitin_records"   class="<?= $active_tab === 'sitin_records'   ? 'active' : '' ?>"><span class="nav-icon">📋</span> Sit-in Records</a></li>
-            <li style="border-top:1px solid rgba(255,255,255,.1);margin-top:6px;padding-top:6px;">
-                <a href="admin_dashboard.php?tab=reservations"   class="<?= $active_tab === 'reservations'   ? 'active' : '' ?>"><span class="nav-icon">📅</span> View Reservations</a>
+            <li style="border-top:1px solid rgba(255,255,255,.08);margin-top:6px;padding-top:6px;">
+                <a href="admin_dashboard.php?tab=reservations"   class="<?= $active_tab === 'reservations'   ? 'active' : '' ?>">
+                    <span class="nav-icon">📅</span> View Reservations
+                    <?php if ($pendingReservationsCount > 0): ?>
+                    <span style="margin-left: auto; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 10px; background: #eab308; color: #1e293b; line-height: 1;">
+                        <?= $pendingReservationsCount ?>
+                    </span>
+                    <?php endif; ?>
+                </a>
             </li>
             <li><a href="admin_dashboard.php?tab=leaderboard"    class="<?= $active_tab === 'leaderboard'    ? 'active' : '' ?>"><span class="nav-icon">🏆</span> Leaderboard</a></li>
-            <li><a href="admin_dashboard.php?tab=analytics"      class="<?= $active_tab === 'analytics'      ? 'active' : '' ?>"><span class="nav-icon">📊</span> Analytics</a></li>
             <li><a href="admin_dashboard.php?tab=reports"        class="<?= $active_tab === 'reports'        ? 'active' : '' ?>"><span class="nav-icon">📄</span> Generate Reports</a></li>
+            <li><a href="admin_dashboard.php?tab=feedback_reports" class="<?= $active_tab === 'feedback_reports' ? 'active' : '' ?>"><span class="nav-icon">💬</span> Feedback Reports</a></li>
             <li><a href="admin_dashboard.php?tab=software"       class="<?= $active_tab === 'software'       ? 'active' : '' ?>"><span class="nav-icon">💻</span> Software Availability</a></li>
             <li><a href="admin_dashboard.php?tab=ai_recommend"   class="<?= $active_tab === 'ai_recommend'   ? 'active' : '' ?>"><span class="nav-icon">🤖</span> AI Recommendation</a></li>
         </ul>
@@ -1016,16 +937,16 @@ function yearSuffix(int $n): string {
 
             <!-- Posted Announcements -->
             <div class="col-lg-7">
-                <h6 style="color:#fff;font-weight:700;margin-bottom:12px;">📋 Posted Announcements</h6>
+                <h6 style="font-family:'DM Sans',sans-serif;font-size:15px;font-weight:700;color:var(--navy);margin-bottom:12px;">📋 Posted Announcements</h6>
 
                 <?php if (empty($announcements)): ?>
-                    <div class="panel-card">
-                        <p class="text-muted mb-0" style="font-size:13px;">No announcements yet. Create one on the left.</p>
+                    <div class="section-card" style="padding:16px 20px;">
+                        <p style="font-size:13px;color:var(--text-muted);margin:0;">No announcements yet. Create one on the left.</p>
                     </div>
                 <?php else: ?>
                     <div style="max-height:75vh;overflow-y:auto;padding-right:4px;">
                     <?php foreach ($announcements as $ann): ?>
-                    <div class="ann-item">
+                    <div class="ann-admin-item">
                         <div class="d-flex justify-content-between align-items-start">
                             <div class="ann-item-title"><?= htmlspecialchars($ann['title']) ?></div>
                             <form method="POST" action="admin_dashboard.php?tab=dashboard"
@@ -1151,7 +1072,8 @@ function yearSuffix(int $n): string {
                                         <?php if ($hasPic): ?>
                                             <img class="student-avatar-sm"
                                                  src="<?= htmlspecialchars($s['profile_picture']) ?>?v=<?= time() ?>"
-                                                 alt="">
+                                                 alt=""
+                                                 style="width:34px;height:34px;border-radius:50%;object-fit:cover;border:1.5px solid var(--border);flex-shrink:0;">
                                         <?php else: ?>
                                             <div class="student-initials-sm"><?= htmlspecialchars($initials) ?></div>
                                         <?php endif; ?>
@@ -1168,7 +1090,7 @@ function yearSuffix(int $n): string {
                                     </span>
                                     <?php if ($isActive): ?>
                                         <br>
-                                        <span style="background:#d4edda;color:#155724;font-size:10px;font-weight:700;padding:2px 7px;border-radius:20px;margin-top:3px;display:inline-block;cursor:pointer;"
+                                        <span style="background:var(--green-bg);color:var(--green);font-size:10px;font-weight:700;padding:2px 7px;border-radius:20px;margin-top:3px;display:inline-block;cursor:pointer;"
                                               title="Click to log out this student's sit-in"
                                               data-bs-toggle="modal"
                                               data-bs-target="#sitinLogoutModal"
@@ -1255,6 +1177,7 @@ function yearSuffix(int $n): string {
                             <th>Course</th>
                             <th>Purpose</th>
                             <th>Lab</th>
+                            <th style="text-align:center;">PC #</th>
                             <th style="text-align:center;">Time In</th>
                             <th style="text-align:center;">Duration</th>
                             <th style="text-align:center;">Action</th>
@@ -1280,14 +1203,21 @@ function yearSuffix(int $n): string {
                             <td><span class="badge-course"><?= htmlspecialchars($cs['course']) ?></span></td>
                             <td><?= htmlspecialchars($cs['purpose']) ?></td>
                             <td><span class="badge-year"><?= htmlspecialchars($cs['lab']) ?></span></td>
-                            <td style="text-align:center;font-size:13px;color:#555;"><?= date('g:i a', strtotime($cs['created_at'])) ?></td>
                             <td style="text-align:center;">
-                                <span style="background:#fff3cd;color:#856404;font-size:11px;font-weight:700;padding:3px 9px;border-radius:20px;">
+                                <?php if (!empty($cs['pc_number'])): ?>
+                                    <span class="badge-navy" style="font-size:11px;font-weight:700;">PC <?= (int)$cs['pc_number'] ?></span>
+                                <?php else: ?>
+                                    <span style="color:var(--text-muted);">—</span>
+                                <?php endif; ?>
+                            </td>
+                            <td style="text-align:center;font-size:13px;color:var(--text-secondary);"><?= date('g:i a', strtotime($cs['created_at'])) ?></td>
+                            <td style="text-align:center;">
+                                <span style="background:var(--amber-bg);color:var(--amber);font-size:11px;font-weight:700;padding:3px 9px;border-radius:20px;">
                                     ⏱ <?= $duration ?>
                                 </span>
                             </td>
                             <td style="text-align:center;">
-                                <span style="background:#d4edda;color:#155724;font-size:11px;font-weight:700;padding:3px 9px;border-radius:20px;cursor:pointer;"
+                                <span style="background:var(--green-bg);color:var(--green);font-size:11px;font-weight:700;padding:3px 9px;border-radius:20px;cursor:pointer;"
                                       title="Click to end this sit-in session"
                                       data-bs-toggle="modal"
                                       data-bs-target="#sitinLogoutModal"
@@ -1334,6 +1264,7 @@ function yearSuffix(int $n): string {
                             <th>Course</th>
                             <th>Purpose</th>
                             <th>Lab</th>
+                            <th style="text-align:center;">PC #</th>
                             <th style="text-align:center;">Time In</th>
                             <th style="text-align:center;">Time Out</th>
                             <th style="text-align:center;">Status</th>
@@ -1348,17 +1279,24 @@ function yearSuffix(int $n): string {
                             <td><span class="badge-course"><?= htmlspecialchars($sr['course']) ?></span></td>
                             <td><?= htmlspecialchars($sr['purpose']) ?></td>
                             <td><span class="badge-year"><?= htmlspecialchars($sr['lab']) ?></span></td>
-                            <td style="text-align:center;font-size:12px;color:#555;"><?= date('M d, Y g:i a', strtotime($sr['created_at'])) ?></td>
-                            <td style="text-align:center;font-size:12px;color:#555;">
+                            <td style="text-align:center;">
+                                <?php if (!empty($sr['pc_number'])): ?>
+                                    <span class="badge-navy" style="font-size:11px;font-weight:700;">PC <?= (int)$sr['pc_number'] ?></span>
+                                <?php else: ?>
+                                    <span style="color:var(--text-muted);">—</span>
+                                <?php endif; ?>
+                            </td>
+                            <td style="text-align:center;font-size:12px;color:var(--text-secondary);"><?= date('M d, Y g:i a', strtotime($sr['created_at'])) ?></td>
+                            <td style="text-align:center;font-size:12px;color:var(--text-secondary);">
                                 <?= $sr['logged_out'] && $sr['logged_out_at']
                                     ? date('M d, Y g:i a', strtotime($sr['logged_out_at']))
-                                    : '<span style="color:#aaa;">—</span>' ?>
+                                    : '<span style="color:var(--text-muted);">—</span>' ?>
                             </td>
                             <td style="text-align:center;">
                                 <?php if ($sr['logged_out']): ?>
-                                    <span style="background:#e2e8f0;color:#555;font-size:11px;font-weight:700;padding:3px 9px;border-radius:20px;">✅ Done</span>
+                                    <span style="background:var(--green-bg);color:var(--green);font-size:11px;font-weight:700;padding:3px 9px;border-radius:20px;">✅ Done</span>
                                 <?php else: ?>
-                                    <span style="background:#d4edda;color:#155724;font-size:11px;font-weight:700;padding:3px 9px;border-radius:20px;">🟢 Active</span>
+                                    <span style="background:var(--green-bg);color:var(--green);font-size:11px;font-weight:700;padding:3px 9px;border-radius:20px;">🟢 Active</span>
                                 <?php endif; ?>
                             </td>
                         </tr>
@@ -1408,7 +1346,7 @@ function yearSuffix(int $n): string {
             <div class="d-flex align-items-center justify-content-between flex-wrap gap-3">
                 <div>
                     <h6 style="margin-bottom:6px;">📅 Reservation System Control</h6>
-                    <p style="font-size:13px;color:#666;margin:0 0 8px;">
+                    <p style="font-size:13px;color:var(--text-secondary);margin:0 0 8px;">
                         Toggle whether students can submit lab reservation requests.
                     </p>
                     <span style="display:inline-block;padding:4px 14px;border-radius:20px;font-size:12px;font-weight:700;
@@ -1457,6 +1395,7 @@ function yearSuffix(int $n): string {
                             <th>ID Number</th>
                             <th>Course</th>
                             <th>Lab</th>
+                            <th style="text-align:center;">PC #</th>
                             <th>Purpose</th>
                             <th style="text-align:center;">Reserved Date</th>
                             <th style="text-align:center;">Time</th>
@@ -1473,10 +1412,12 @@ function yearSuffix(int $n): string {
                             $resDateFmt   = $resDateTime ? $resDateTime->format('M d, Y') : '—';
                             $resTimeFmt   = $resDateTime ? $resDateTime->format('g:i A')  : '—';
                             $submittedFmt = !empty($res['created_at']) ? date('M d, Y', strtotime($res['created_at'])) : '—';
-                            $statusColors = ['pending'=>'#fff3cd','approved'=>'#d4edda','cancelled'=>'#f8d7da'];
-                            $statusText   = ['pending'=>'#856404','approved'=>'#155724','cancelled'=>'#721c24'];
-                            $sc = $statusColors[$res['status']] ?? '#e9ecef';
-                            $st = $statusText[$res['status']] ?? '#555';
+                            $statusMap = [
+                                'pending'   => ['badge-pending',   'Pending'],
+                                'approved'  => ['badge-approved',  'Approved'],
+                                'cancelled' => ['badge-cancelled', 'Cancelled'],
+                            ];
+                            [$badgeClass, $badgeLabel] = $statusMap[$res['status']] ?? ['badge-gray', ucfirst($res['status'])];
                         ?>
                         <tr>
                             <td><?= $i + 1 ?></td>
@@ -1484,13 +1425,20 @@ function yearSuffix(int $n): string {
                             <td><?= htmlspecialchars($res['id_number']) ?></td>
                             <td><span class="badge-course"><?= htmlspecialchars($res['course']) ?></span></td>
                             <td><span class="badge-year"><?= htmlspecialchars($res['lab']) ?></span></td>
-                            <td style="font-size:13px;"><?= htmlspecialchars($res['purpose']) ?></td>
-                            <td style="text-align:center;font-size:13px;font-weight:600;color:#1a3a6b;"><?= $resDateFmt ?></td>
-                            <td style="text-align:center;font-size:13px;color:#555;"><?= $resTimeFmt ?></td>
-                            <td style="text-align:center;font-size:12px;color:#888;"><?= $submittedFmt ?></td>
                             <td style="text-align:center;">
-                                <span style="background:<?= $sc ?>;color:<?= $st ?>;font-size:11px;font-weight:700;padding:3px 10px;border-radius:20px;">
-                                    <?= ucfirst($res['status']) ?>
+                                <?php if (!empty($res['pc_number'])): ?>
+                                    <span class="badge-navy" style="font-size:11px;font-weight:700;">PC <?= (int)$res['pc_number'] ?></span>
+                                <?php else: ?>
+                                    <span style="color:var(--text-muted);">—</span>
+                                <?php endif; ?>
+                            </td>
+                            <td style="font-size:13px;"><?= htmlspecialchars($res['purpose']) ?></td>
+                            <td style="text-align:center;font-size:13px;font-weight:600;color:var(--text-primary);"><?= $resDateFmt ?></td>
+                            <td style="text-align:center;font-size:13px;color:var(--text-secondary);"><?= $resTimeFmt ?></td>
+                            <td style="text-align:center;font-size:12px;color:var(--text-muted);"><?= $submittedFmt ?></td>
+                            <td style="text-align:center;">
+                                <span class="badge-pill <?= $badgeClass ?>">
+                                    <?= $badgeLabel ?>
                                 </span>
                             </td>
                             <td style="text-align:center;white-space:nowrap;">
@@ -1506,7 +1454,7 @@ function yearSuffix(int $n): string {
                                     <button class="btn btn-sm btn-danger" style="font-size:11px;padding:3px 10px;">❌ Cancel</button>
                                 </form>
                                 <?php else: ?>
-                                <span style="font-size:12px;color:#aaa;">—</span>
+                                <span style="font-size:12px;color:var(--text-muted);">—</span>
                                 <?php endif; ?>
                             </td>
                         </tr>
@@ -1543,15 +1491,19 @@ function yearSuffix(int $n): string {
                             <th>Course</th>
                             <th>Year</th>
                             <th style="text-align:center;">Total Sit-ins</th>
+                            <th style="text-align:center;">Hours</th>
+                            <th style="text-align:center;">Points</th>
+                            <th style="text-align:center;">Score Basis</th>
                             <th style="text-align:center;">Performance</th>
                         </tr>
                     </thead>
                     <tbody>
                         <?php
-                        $maxSitins = !empty($leaderboard) ? (int)$leaderboard[0]['sitin_count'] : 1;
+                        $maxScore = !empty($leaderboard) ? (float)$leaderboard[0]['leaderboard_score'] : 1.0;
                         foreach ($leaderboard as $i => $lb):
                             $rank = $i + 1;
-                            $pct  = $maxSitins > 0 ? round(($lb['sitin_count'] / $maxSitins) * 100) : 0;
+                            $score = (float)$lb['leaderboard_score'];
+                            $pct  = $maxScore > 0 ? round(($score / $maxScore) * 100) : 0;
                             $lvl  = (int)$lb['course_level'];
                             $medalClass = $rank === 1 ? 'lb-medal-1' : ($rank === 2 ? 'lb-medal-2' : ($rank === 3 ? 'lb-medal-3' : ''));
                         ?>
@@ -1566,13 +1518,22 @@ function yearSuffix(int $n): string {
                             <td><span class="badge-course"><?= htmlspecialchars($lb['course']) ?></span></td>
                             <td><span class="badge-year"><?= $lvl . yearSuffix($lvl) ?> Yr</span></td>
                             <td style="text-align:center;">
-                                <span style="font-weight:700;font-size:15px;color:#6a0dad;"><?= $lb['sitin_count'] ?></span>
+                                <span style="font-weight:700;font-size:14px;color:var(--gold);"><?= $lb['sitin_count'] ?></span>
+                            </td>
+                            <td style="text-align:center;">
+                                <span style="font-weight:600;font-size:14px;color:var(--text-secondary);"><?= number_format($lb['total_hours'], 2) ?> hrs</span>
+                            </td>
+                            <td style="text-align:center;">
+                                <span style="font-weight:700;font-size:14px;color:var(--green);"><?= (int)$lb['points'] ?></span>
+                            </td>
+                            <td style="text-align:center;">
+                                <span class="badge bg-primary" style="font-size:13.5px;font-weight:700;padding:4px 8px;border-radius:6px;"><?= number_format($score, 2) ?></span>
                             </td>
                             <td style="min-width:120px;">
-                                <div style="background:#e9ecef;border-radius:4px;height:8px;overflow:hidden;">
-                                    <div style="width:<?= $pct ?>%;height:8px;border-radius:4px;background:linear-gradient(to right,#6a0dad,#f5c518);"></div>
+                                <div style="background:var(--border);border-radius:4px;height:8px;overflow:hidden;">
+                                    <div style="width:<?= $pct ?>%;height:8px;border-radius:4px;background:var(--navy);"></div>
                                 </div>
-                                <div style="font-size:10px;color:#888;margin-top:2px;"><?= $pct ?>% of top</div>
+                                <div style="font-size:10px;color:var(--text-muted);margin-top:2px;"><?= $pct ?>% of top</div>
                             </td>
                         </tr>
                         <?php endforeach; ?>
@@ -1584,135 +1545,12 @@ function yearSuffix(int $n): string {
         <?php endif; /* end leaderboard tab */ ?>
 
         <!-- ══════════════════════════════════════════════════════════════════════
-             ANALYTICS TAB
-        ════════════════════════════════════════════════════════════════════════ -->
-        <?php if ($active_tab === 'analytics'): ?>
-        <div class="row g-4 mb-4">
-            <!-- Stat Cards -->
-            <div class="col-6 col-md-3">
-                <div class="stat-card">
-                    <div class="stat-icon blue">👥</div>
-                    <div><div class="stat-val"><?= number_format($total_students) ?></div><div class="stat-lbl">Total Students</div></div>
-                </div>
-            </div>
-            <div class="col-6 col-md-3">
-                <div class="stat-card">
-                    <div class="stat-icon purple">🪑</div>
-                    <div><div class="stat-val"><?= number_format($total_sitins) ?></div><div class="stat-lbl">All-time Sit-ins</div></div>
-                </div>
-            </div>
-            <div class="col-6 col-md-3">
-                <div class="stat-card">
-                    <div class="stat-icon gold">📅</div>
-                    <div><div class="stat-val"><?= number_format($sitins_today) ?></div><div class="stat-lbl">Sit-ins Today</div></div>
-                </div>
-            </div>
-            <div class="col-6 col-md-3">
-                <div class="stat-card">
-                    <div class="stat-icon" style="background:#e8fdf0;">📋</div>
-                    <div><div class="stat-val"><?= number_format(count($reservations)) ?></div><div class="stat-lbl">Reservations</div></div>
-                </div>
-            </div>
-        </div>
-
-        <div class="row g-4">
-            <!-- Daily Sit-in Chart -->
-            <div class="col-lg-8">
-                <div class="panel-card">
-                    <h6>📈 Daily Sit-ins (Last 14 Days)</h6>
-                    <?php if (empty($dailyStats)): ?>
-                        <p class="text-muted" style="font-size:13px;">No data available yet.</p>
-                    <?php else:
-                        $maxDaily = max(array_column($dailyStats, 'cnt'));
-                    ?>
-                    <div class="analytics-bar-wrap">
-                        <?php foreach ($dailyStats as $ds):
-                            $barH = $maxDaily > 0 ? round(($ds['cnt'] / $maxDaily) * 120) : 4;
-                        ?>
-                        <div class="analytics-bar-col">
-                            <span style="font-size:10px;color:#6a0dad;font-weight:700;"><?= $ds['cnt'] ?></span>
-                            <div class="analytics-bar" style="height:<?= $barH ?>px;"></div>
-                            <span class="analytics-bar-label"><?= date('M d', strtotime($ds['day'])) ?></span>
-                        </div>
-                        <?php endforeach; ?>
-                    </div>
-                    <?php endif; ?>
-                </div>
-            </div>
-
-            <!-- Course Breakdown -->
-            <div class="col-lg-4">
-                <div class="panel-card">
-                    <h6>🎓 Sit-ins by Course</h6>
-                    <?php if (empty($courseStats)): ?>
-                        <p class="text-muted" style="font-size:13px;">No data yet.</p>
-                    <?php else:
-                        $maxCourse = (int)$courseStats[0]['cnt'];
-                        foreach ($courseStats as $cs):
-                            $cpct = $maxCourse > 0 ? round(($cs['cnt'] / $maxCourse) * 100) : 0;
-                    ?>
-                    <div class="breakdown-row">
-                        <span style="min-width:60px;font-weight:600;font-size:13px;"><?= htmlspecialchars($cs['course']) ?></span>
-                        <div class="breakdown-bar-wrap">
-                            <div class="breakdown-bar" style="width:<?= $cpct ?>%;background:linear-gradient(to right,#1a3a6b,#1e6fbd);"></div>
-                        </div>
-                        <span class="breakdown-count"><?= $cs['cnt'] ?></span>
-                    </div>
-                    <?php endforeach; endif; ?>
-                </div>
-            </div>
-
-            <!-- Purpose Breakdown -->
-            <div class="col-lg-6">
-                <div class="panel-card">
-                    <h6>🎯 Sit-ins by Purpose</h6>
-                    <?php if (empty($purposeRows)): ?>
-                        <p class="text-muted" style="font-size:13px;">No data yet.</p>
-                    <?php else:
-                        $maxP = (int)$purposeRows[0]['cnt'];
-                        foreach ($purposeRows as $pr):
-                            $ppct = $maxP > 0 ? round(($pr['cnt'] / $maxP) * 100) : 0;
-                    ?>
-                    <div class="breakdown-row">
-                        <span style="min-width:130px;font-weight:600;font-size:13px;"><?= htmlspecialchars($pr['purpose']) ?></span>
-                        <div class="breakdown-bar-wrap"><div class="breakdown-bar" style="width:<?= $ppct ?>%"></div></div>
-                        <span class="breakdown-count"><?= $pr['cnt'] ?></span>
-                    </div>
-                    <?php endforeach; endif; ?>
-                </div>
-            </div>
-
-            <!-- Lab Breakdown -->
-            <div class="col-lg-6">
-                <div class="panel-card">
-                    <h6>🖥️ Sit-ins by Lab</h6>
-                    <?php if (empty($labRows)): ?>
-                        <p class="text-muted" style="font-size:13px;">No data yet.</p>
-                    <?php else:
-                        $maxL = (int)$labRows[0]['cnt'];
-                        foreach ($labRows as $lr):
-                            $lpct = $maxL > 0 ? round(($lr['cnt'] / $maxL) * 100) : 0;
-                    ?>
-                    <div class="breakdown-row">
-                        <span style="min-width:80px;font-weight:600;font-size:13px;"><?= htmlspecialchars($lr['lab']) ?></span>
-                        <div class="breakdown-bar-wrap">
-                            <div class="breakdown-bar" style="width:<?= $lpct ?>%;background:linear-gradient(to right,#6a0dad,#9b59b6);"></div>
-                        </div>
-                        <span class="breakdown-count"><?= $lr['cnt'] ?></span>
-                    </div>
-                    <?php endforeach; endif; ?>
-                </div>
-            </div>
-        </div>
-        <?php endif; /* end analytics tab */ ?>
-
-        <!-- ══════════════════════════════════════════════════════════════════════
              GENERATE REPORTS TAB
         ════════════════════════════════════════════════════════════════════════ -->
         <?php if ($active_tab === 'reports'): ?>
         <div style="margin-bottom:18px;">
-            <h5 style="color:#fff;font-weight:700;">📄 Generate Reports</h5>
-            <p style="color:rgba(255,255,255,.7);font-size:13px;">Export sit-in and student data in your preferred format.</p>
+            <h5 style="font-family:'DM Sans',sans-serif;font-weight:700;color:var(--navy);">📄 Generate Reports</h5>
+            <p style="color:var(--text-muted);font-size:13px;">Export sit-in and student data in your preferred format.</p>
         </div>
         <div class="row g-4">
             <div class="col-md-6 col-lg-4">
@@ -1759,6 +1597,57 @@ function yearSuffix(int $n): string {
             </div>
         </div>
 
+        <!-- 🔍 Individual Student Report Search -->
+        <div class="row g-4 mt-2">
+            <div class="col-12">
+                <div class="section-card">
+                    <div class="section-card-head" style="background:var(--navy);border-top-left-radius:12px;border-top-right-radius:12px;padding:12px 20px;">
+                        <div class="section-card-title" style="color:#fff;font-weight:700;display:flex;align-items:center;gap:8px;">
+                            <span>🔍</span> Search &amp; Export Individual Student Report
+                        </div>
+                    </div>
+                    <div style="padding:22px;">
+                        <p style="font-size:13px;color:var(--text-secondary);margin-bottom:18px;">
+                            Search for any registered student by name or ID number to fetch their dynamic history and export a customized CSV report of their complete sit-in records.
+                        </p>
+                        
+                        <div class="d-flex gap-2" style="max-width:550px;margin-bottom:20px;">
+                            <input type="text" id="reportSearchQuery" class="form-control" 
+                                   placeholder="Enter Student Name or ID Number..." 
+                                   style="height:42px;font-size:13.5px;border:1.5px solid var(--border);border-radius:8px;padding:0 14px;"
+                                   onkeypress="if(event.key === 'Enter') searchStudentForReport()">
+                            <button class="btn" onclick="searchStudentForReport()" 
+                                    style="background:var(--navy);color:#fff;font-weight:700;padding:0 24px;height:42px;border:none;border-radius:8px;font-size:13.5px;display:flex;align-items:center;gap:6px;">
+                                🔍 Search
+                            </button>
+                        </div>
+                        
+                        <!-- Search Results -->
+                        <div id="reportSearchResults" class="table-responsive" style="display:none;max-height:350px;border:1px solid var(--border);border-radius:10px;box-shadow: 0 4px 12px rgba(0,0,0,0.02);">
+                            <table class="table table-hover mb-0 align-middle" style="font-size:13px;">
+                                <thead style="background:var(--border-light);position:sticky;top:0;z-index:2;border-bottom:1px solid var(--border);">
+                                    <tr>
+                                        <th style="padding:12px 16px;font-weight:700;color:var(--navy);">Student Name</th>
+                                        <th style="padding:12px 16px;font-weight:700;color:var(--navy);">ID Number</th>
+                                        <th style="padding:12px 16px;font-weight:700;color:var(--navy);">Course</th>
+                                        <th style="padding:12px 16px;font-weight:700;color:var(--navy);">Remaining Sessions</th>
+                                        <th style="padding:12px 16px;text-align:center;width:180px;font-weight:700;color:var(--navy);">Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="reportSearchResultsBody">
+                                    <!-- Populated dynamically -->
+                                </tbody>
+                            </table>
+                        </div>
+                        
+                        <div id="reportSearchEmpty" class="text-center py-4 text-muted" style="display:none;font-size:13.5px;">
+                            📭 No students found matching your query.
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <script>
         function generateReport(type) {
             // Build CSV data from PHP-rendered JSON
@@ -1789,13 +1678,16 @@ function yearSuffix(int $n): string {
                 },
                 leaderboard: {
                     filename: 'leaderboard.csv',
-                    headers: ['Rank','Student Name','ID Number','Course','Year Level','Total Sit-ins'],
+                    headers: ['Rank','Student Name','ID Number','Course','Year Level','Total Sit-ins','Total Hours','Points','Score Basis'],
                     data: <?= json_encode(array_map(function($r, $i) {
                         return [$i+1,
                             $r['first_name'].' '.$r['last_name'],
                             $r['id_number'], $r['course'],
                             $r['course_level'].'th Year',
-                            $r['sitin_count']];
+                            $r['sitin_count'],
+                            number_format($r['total_hours'], 2).' hrs',
+                            (int)($r['points'] ?? 0),
+                            number_format($r['leaderboard_score'], 2)];
                     }, $leaderboard, array_keys($leaderboard))) ?>
                 },
                 reservations_pending: {
@@ -1831,8 +1723,225 @@ function yearSuffix(int $n): string {
             document.body.removeChild(a);
             URL.revokeObjectURL(url);
         }
+
+        function searchStudentForReport() {
+            const query = document.getElementById('reportSearchQuery').value.trim();
+            if (!query) { alert('Please enter a student name or ID number to search.'); return; }
+            
+            const btn = document.querySelector('button[onclick="searchStudentForReport()"]');
+            const originalText = btn.innerHTML;
+            btn.innerHTML = '⏳ Searching...';
+            btn.disabled = true;
+
+            fetch('admin_dashboard.php?report_search_ajax=1&q=' + encodeURIComponent(query))
+                .then(res => res.json())
+                .then(data => {
+                    btn.innerHTML = originalText;
+                    btn.disabled = false;
+
+                    const resultsDiv = document.getElementById('reportSearchResults');
+                    const tbody      = document.getElementById('reportSearchResultsBody');
+                    const emptyDiv   = document.getElementById('reportSearchEmpty');
+                    
+                    tbody.innerHTML = '';
+                    if (data.length === 0) {
+                        resultsDiv.style.display = 'none';
+                        emptyDiv.style.display = 'block';
+                    } else {
+                        emptyDiv.style.display = 'none';
+                        resultsDiv.style.display = 'block';
+                        data.forEach(s => {
+                            const tr = document.createElement('tr');
+                            tr.innerHTML = `
+                                <td style="padding:12px 16px;font-weight:600;color:var(--text-primary);">${escapeHtml(s.name)}</td>
+                                <td style="padding:12px 16px;">${escapeHtml(s.id_number)}</td>
+                                <td style="padding:12px 16px;"><span class="badge-course">${escapeHtml(s.course)}</span></td>
+                                <td style="padding:12px 16px;color:var(--text-secondary);font-weight:500;">${s.remaining} sessions</td>
+                                <td style="padding:12px 16px;text-align:center;">
+                                    <button class="btn btn-sm btn-outline-success" style="font-size:12px;font-weight:700;border-radius:6px;" onclick="downloadStudentCSV(${s.id}, '${escapeHtml(s.name).replace(/'/g, "\\'")}', '${escapeHtml(s.id_number)}')">
+                                        📥 Download CSV
+                                    </button>
+                                </td>
+                            `;
+                            tbody.appendChild(tr);
+                        });
+                    }
+                })
+                .catch(err => {
+                    btn.innerHTML = originalText;
+                    btn.disabled = false;
+                    alert('An error occurred during search.');
+                });
+        }
+
+        function downloadStudentCSV(studentId, studentName, idNumber) {
+            const btn = event.currentTarget;
+            const originalText = btn.innerHTML;
+            btn.innerHTML = '⏳ Loading...';
+            btn.disabled = true;
+
+            fetch('admin_dashboard.php?student_csv_ajax=1&student_id=' + studentId)
+                .then(res => res.json())
+                .then(data => {
+                    btn.innerHTML = originalText;
+                    btn.disabled = false;
+
+                    if (data.length === 0) {
+                        alert('No sit-in sessions found for this student.');
+                        return;
+                    }
+                    
+                    const filename = `sitin_report_${idNumber}_${studentName.toLowerCase().replace(/\s+/g, '_')}.csv`;
+                    const headers = ['#', 'Lab', 'PC Number', 'Purpose', 'Time In', 'Time Out', 'Status', 'Duration (Hours)', 'Points Earned'];
+                    
+                    let csv = headers.join(',') + '\n';
+                    data.forEach(row => {
+                        const arr = [
+                            row.num,
+                            row.lab,
+                            row.pc,
+                            row.purpose,
+                            row.created_at,
+                            row.logged_out_at,
+                            row.status,
+                            row.duration,
+                            row.points
+                        ];
+                        csv += arr.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',') + '\n';
+                    });
+                    
+                    const blob = new Blob([csv], { type: 'text/csv' });
+                    const url  = URL.createObjectURL(blob);
+                    const a    = document.createElement('a');
+                    a.href = url; a.download = filename;
+                    document.body.appendChild(a); a.click();
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+                })
+                .catch(err => {
+                    btn.innerHTML = originalText;
+                    btn.disabled = false;
+                    alert('An error occurred while generating the CSV.');
+                });
+        }
+
+        function escapeHtml(str) {
+            if (!str) return '';
+            return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+        }
         </script>
         <?php endif; /* end reports tab */ ?>
+
+        <!-- ══════════════════════════════════════════════════════════════════════
+             FEEDBACK REPORTS TAB
+        ════════════════════════════════════════════════════════════════════════ -->
+        <?php if ($active_tab === 'feedback_reports'): ?>
+        <div style="margin-bottom:18px;">
+            <h5 style="font-family:'DM Sans',sans-serif;font-weight:700;color:var(--navy);">💬 Student Feedback &amp; Issue Reports</h5>
+            <p style="color:var(--text-muted);font-size:13px;">Review and manage feedbacks, bug reports, and complaints submitted by students.</p>
+        </div>
+
+        <?php if (isset($_GET['fb_read'])): ?>
+        <div class="alert alert-success alert-dismissible fade show py-2 mb-3">
+            ✅ Feedback marked as read.
+            <button class="btn-close btn-sm" data-bs-dismiss="alert"></button>
+        </div>
+        <?php endif; ?>
+        <?php if (isset($_GET['fb_deleted'])): ?>
+        <div class="alert alert-success alert-dismissible fade show py-2 mb-3">
+            🗑️ Feedback record deleted successfully.
+            <button class="btn-close btn-sm" data-bs-dismiss="alert"></button>
+        </div>
+        <?php endif; ?>
+
+        <div class="section-card">
+            <div class="section-card-head" style="padding:12px 20px;">
+                <div class="section-card-title"><span>💬</span> Student Submissions</div>
+            </div>
+            <div style="padding:0;">
+                <?php if (empty($feedbacks)): ?>
+                    <div class="text-center py-5 text-muted">
+                        <span style="font-size:32px;">📭</span>
+                        <p style="font-size:14px;margin-top:10px;">No student feedbacks or issue reports submitted yet.</p>
+                    </div>
+                <?php else: ?>
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0" style="font-size:13px;">
+                        <thead style="background:var(--border-light);border-bottom:1px solid var(--border);">
+                            <tr>
+                                <th style="padding:12px 16px;width:200px;">Student Info</th>
+                                <th style="padding:12px 16px;width:150px;">Category</th>
+                                <th style="padding:12px 16px;">Message</th>
+                                <th style="padding:12px 16px;width:160px;text-align:center;">Date Submitted</th>
+                                <th style="padding:12px 16px;width:120px;text-align:center;">Status</th>
+                                <th style="padding:12px 16px;width:200px;text-align:center;">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php foreach ($feedbacks as $fb):
+                                $isUnread = $fb['status'] === 'unread';
+                                $badgeClass = match($fb['category']) {
+                                    'Lab Issue' => 'badge-course bg-danger-subtle text-danger',
+                                    'Complaint' => 'badge-course bg-warning-subtle text-warning',
+                                    'Software Request' => 'badge-course bg-info-subtle text-info',
+                                    default => 'badge-course bg-success-subtle text-success'
+                                };
+                            ?>
+                            <tr style="<?= $isUnread ? 'background:rgba(var(--gold-rgb), 0.03);font-weight:500;' : '' ?>">
+                                <td style="padding:12px 16px;">
+                                    <strong style="color:var(--navy);"><?= htmlspecialchars($fb['first_name'] . ' ' . $fb['last_name']) ?></strong>
+                                    <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">
+                                        ID: <?= htmlspecialchars($fb['id_number']) ?> &middot; <?= htmlspecialchars($fb['course']) ?>
+                                    </div>
+                                </td>
+                                <td style="padding:12px 16px;">
+                                    <span class="<?= $badgeClass ?>" style="padding:3px 8px;font-size:11px;font-weight:700;">
+                                        <?= htmlspecialchars($fb['category']) ?>
+                                    </span>
+                                </td>
+                                <td style="padding:12px 16px;max-width:350px;white-space:normal;word-break:break-word;">
+                                    <?= htmlspecialchars($fb['message']) ?>
+                                </td>
+                                <td style="padding:12px 16px;text-align:center;color:var(--text-secondary);font-size:12px;">
+                                    <?= date('M d, Y', strtotime($fb['created_at'])) ?>
+                                    <div style="font-size:11px;opacity:.8;margin-top:2px;"><?= date('g:i A', strtotime($fb['created_at'])) ?></div>
+                                </td>
+                                <td style="padding:12px 16px;text-align:center;">
+                                    <span class="badge" style="font-size:11px;padding:4px 8px;border-radius:6px;font-weight:700;
+                                                 background:<?= $isUnread ? 'rgba(239, 68, 68, 0.1);color:#ef4444;' : 'rgba(34, 197, 94, 0.1);color:#22c55e;' ?>">
+                                        <?= ucfirst($fb['status']) ?>
+                                    </span>
+                                </td>
+                                <td style="padding:12px 16px;text-align:center;">
+                                    <div class="d-flex justify-content-center gap-2">
+                                        <?php if ($isUnread): ?>
+                                        <form method="POST" action="admin_dashboard.php?tab=feedback_reports">
+                                            <input type="hidden" name="fb_id" value="<?= $fb['id'] ?>">
+                                            <input type="hidden" name="fb_action" value="read">
+                                            <button class="btn btn-sm btn-outline-primary" style="font-size:11.5px;font-weight:700;padding:4px 10px;border-radius:6px;">
+                                                ✔️ Mark Read
+                                            </button>
+                                        </form>
+                                        <?php endif; ?>
+                                        <form method="POST" action="admin_dashboard.php?tab=feedback_reports"
+                                              onsubmit="return confirm('Delete this feedback permanently?');">
+                                            <input type="hidden" name="fb_id" value="<?= $fb['id'] ?>">
+                                            <input type="hidden" name="fb_action" value="delete">
+                                            <button class="btn btn-sm btn-outline-danger" style="font-size:11.5px;font-weight:700;padding:4px 10px;border-radius:6px;">
+                                                🗑️ Delete
+                                            </button>
+                                        </form>
+                                    </div>
+                                </td>
+                            </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+                <?php endif; ?>
+            </div>
+        </div>
+        <?php endif; /* end feedback_reports tab */ ?>
 
         <!-- ══════════════════════════════════════════════════════════════════════
              SOFTWARE AVAILABILITY TAB
@@ -1868,7 +1977,7 @@ function yearSuffix(int $n): string {
         <div class="d-flex align-items-center justify-content-between mb-3 flex-wrap gap-2">
             <div>
                 <h5 style="color:#fff;font-weight:700;margin-bottom:2px;">💻 Lab Software Availability</h5>
-                <p style="color:rgba(255,255,255,.7);font-size:13px;margin:0;">Toggle availability per lab — students see live updates immediately.</p>
+                <p style="color:var(--text-muted);font-size:13px;margin:0;">Toggle availability per lab — students see live updates immediately.</p>
             </div>
         </div>
 
@@ -1877,7 +1986,7 @@ function yearSuffix(int $n): string {
             <?php foreach ($allLabs as $labOpt): ?>
             <a href="admin_dashboard.php?tab=software&sw_lab=<?= urlencode($labOpt) ?>"
                class="btn btn-sm <?= $activeSWLab === $labOpt ? 'btn-primary' : 'btn-outline-light' ?>"
-               style="font-weight:600;font-size:13px;<?= $activeSWLab === $labOpt ? 'background:#1a3a6b;border-color:#1a3a6b;' : '' ?>">
+               style="font-weight:600;font-size:13px;<?= $activeSWLab === $labOpt ? 'background:var(--navy);border-color:var(--navy);' : '' ?>">
                 🖥️ <?= htmlspecialchars($labOpt) ?>
             </a>
             <?php endforeach; ?>
@@ -1895,9 +2004,9 @@ function yearSuffix(int $n): string {
                     <div class="table-header-bar">
                         <span class="table-title">🖥️ <?= htmlspecialchars($activeSWLab) ?></span>
                         <span class="result-count">
-                            <span style="color:#28a745;font-weight:700;"><?= $availCount ?> available</span>
+                            <span style="color:var(--green);font-weight:700;"><?= $availCount ?> available</span>
                             &nbsp;/&nbsp;
-                            <span style="color:#dc3545;font-weight:700;"><?= $totalCount - $availCount ?> unavailable</span>
+                            <span style="color:var(--red);font-weight:700;"><?= $totalCount - $availCount ?> unavailable</span>
                             &nbsp;of <?= $totalCount ?> total
                         </span>
                     </div>
@@ -1923,17 +2032,17 @@ function yearSuffix(int $n): string {
                             <tbody>
                                 <?php foreach ($currentLabSw as $i => $sw): ?>
                                 <tr>
-                                    <td style="color:#888;"><?= $i + 1 ?></td>
+                                    <td style="color:var(--text-muted);"><?= $i + 1 ?></td>
                                     <td style="font-weight:600;font-size:14px;">
                                         <?= htmlspecialchars($sw['name']) ?>
                                     </td>
                                     <td style="text-align:center;">
                                         <?php if ($sw['available']): ?>
-                                        <span style="background:#d4edda;color:#155724;font-size:11px;font-weight:700;padding:4px 12px;border-radius:20px;">
+                                        <span style="background:var(--green-bg);color:var(--green);font-size:11px;font-weight:700;padding:4px 12px;border-radius:20px;">
                                             🟢 Available
                                         </span>
                                         <?php else: ?>
-                                        <span style="background:#f8d7da;color:#721c24;font-size:11px;font-weight:700;padding:4px 12px;border-radius:20px;">
+                                        <span style="background:var(--red-bg);color:var(--red);font-size:11px;font-weight:700;padding:4px 12px;border-radius:20px;">
                                             🔴 Unavailable
                                         </span>
                                         <?php endif; ?>
@@ -1948,7 +2057,7 @@ function yearSuffix(int $n): string {
                                             </label>
                                         </form>
                                     </td>
-                                    <td style="text-align:center;font-size:12px;color:#888;">
+                                    <td style="text-align:center;font-size:12px;color:var(--text-muted);">
                                         <?= date('M d, Y g:i a', strtotime($sw['updated_at'])) ?>
                                         <br>
                                         <span style="font-size:11px;">by <?= htmlspecialchars($sw['updated_by']) ?></span>
@@ -1972,8 +2081,9 @@ function yearSuffix(int $n): string {
 
             <!-- Add Software Form -->
             <div class="col-lg-4">
-                <div class="panel-card" style="padding:24px;">
-                    <h6 style="font-weight:700;color:#1a3a6b;margin-bottom:16px;">➕ Add Software to Lab</h6>
+                <div class="section-card">
+                    <div class="section-card-head"><div class="section-card-title"><span>➕</span> Add Software to Lab</div></div>
+                    <div style="padding:20px;">
                     <form method="POST" action="admin_dashboard.php?tab=software">
                         <input type="hidden" name="sw_lab" value="<?= htmlspecialchars($activeSWLab) ?>">
                         <div class="mb-3">
@@ -1997,7 +2107,7 @@ function yearSuffix(int $n): string {
 
                     <!-- Summary cards per lab -->
                     <hr style="margin:20px 0;">
-                    <h6 style="font-weight:700;color:#1a3a6b;margin-bottom:12px;">📊 All Labs Summary</h6>
+                    <h6 style="font-weight:700;color:var(--navy);margin-bottom:12px;">📊 All Labs Summary</h6>
                     <?php foreach ($allLabs as $labOpt):
                         $labRows   = $labSoftwareByLab[$labOpt] ?? [];
                         $labAvail  = count(array_filter($labRows, fn($r) => $r['available']));
@@ -2007,17 +2117,18 @@ function yearSuffix(int $n): string {
                     <div style="margin-bottom:10px;">
                         <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:600;margin-bottom:3px;">
                             <span><?= htmlspecialchars($labOpt) ?></span>
-                            <span style="color:#6a0dad;"><?= $labAvail ?>/<?= $labTotal ?></span>
+                            <span style="color:var(--gold);"><?= $labAvail ?>/<?= $labTotal ?></span>
                         </div>
-                        <div style="background:#e9ecef;border-radius:4px;height:7px;">
-                            <div style="width:<?= $labPct ?>%;height:7px;border-radius:4px;background:linear-gradient(to right,#6a0dad,#f5c518);"></div>
+                        <div style="background:var(--border);border-radius:4px;height:7px;">
+                            <div style="width:<?= $labPct ?>%;height:7px;border-radius:4px;background:var(--navy);"></div>
                         </div>
-                        <div style="font-size:10px;color:#888;margin-top:2px;"><?= $labPct ?>% available</div>
+                        <div style="font-size:10px;color:var(--text-muted);margin-top:2px;"><?= $labPct ?>% available</div>
                     </div>
                     <?php endforeach; ?>
                 </div>
             </div>
-        </div>
+        </div><!-- /col-lg-4 -->
+        </div><!-- /row g-4 software -->
         <?php endif; /* end software tab */ ?>
 
         <!-- ══════════════════════════════════════════════════════════════════════
@@ -2035,7 +2146,7 @@ function yearSuffix(int $n): string {
             purposeBreakdown: <?= json_encode(array_map(fn($r) => ['purpose'=>$r['purpose'],'count'=>(int)$r['cnt']], $purposeRows)) ?>,
             labBreakdown:     <?= json_encode(array_map(fn($r) => ['lab'=>$r['lab'],'count'=>(int)$r['cnt']], $labRows)) ?>,
             courseBreakdown:  <?= json_encode(array_map(fn($r) => ['course'=>$r['course'],'count'=>(int)$r['cnt']], $courseStats)) ?>,
-            leaderboardTop5:  <?= json_encode(array_map(fn($r) => $r['first_name'].' '.$r['last_name'].': '.$r['sitin_count'].' sit-ins', array_slice($leaderboard, 0, 5))) ?>,
+            leaderboardTop5:  <?= json_encode(array_map(fn($r) => $r['first_name'].' '.$r['last_name'].': '.number_format($r['leaderboard_score'], 2).' score ('.$r['points'].' pts, '.$r['sitin_count'].' sit-ins)', array_slice($leaderboard, 0, 5))) ?>,
             pendingReservations: <?= json_encode(count(array_filter($reservations, fn($r) => $r['status']==='pending'))) ?>
         };
         </script>
@@ -2043,10 +2154,10 @@ function yearSuffix(int $n): string {
         <div class="ai-card">
             <div class="d-flex align-items-center justify-content-between mb-4">
                 <div>
-                    <h5 style="color:#1a3a6b;font-weight:700;margin-bottom:4px;">🤖 AI Recommendation Engine</h5>
-                    <p style="color:#666;font-size:13px;margin:0;">Get AI-powered insights and recommendations based on your sit-in monitoring data.</p>
+                    <h5 style="color:var(--navy);font-weight:700;margin-bottom:4px;">🤖 AI Recommendation Engine</h5>
+                    <p style="color:var(--text-secondary);font-size:13px;margin:0;">Get AI-powered insights and recommendations based on your sit-in monitoring data.</p>
                 </div>
-                <span style="background:#f3e8fd;color:#6a0dad;padding:6px 14px;border-radius:20px;font-size:12px;font-weight:700;">Powered by Claude</span>
+                <span style="background:var(--gold-pale);color:var(--gold);padding:6px 14px;border-radius:20px;font-size:12px;font-weight:700;">Powered by Claude</span>
             </div>
 
             <div class="row g-3 mb-4">
@@ -2071,7 +2182,7 @@ function yearSuffix(int $n): string {
             <button id="aiAskBtn" class="btn-report mb-4" onclick="askAI()">🤖 Get AI Insights</button>
 
             <div id="aiResponseArea" style="display:none;">
-                <div style="font-weight:700;color:#1a3a6b;margin-bottom:10px;">📋 AI Analysis &amp; Recommendations</div>
+                <div style="font-weight:700;color:var(--navy);margin-bottom:10px;">📋 AI Analysis &amp; Recommendations</div>
                 <div id="aiResponse" class="ai-response">
                     <span class="ai-thinking">Analyzing your data…</span>
                 </div>
@@ -2152,7 +2263,7 @@ Keep the response practical and relevant to a Philippine university CCS computer
                 const text = data.content?.find(b => b.type === 'text')?.text || 'No response received.';
                 resp.textContent = text;
             } catch (err) {
-                resp.innerHTML = '<span style="color:#dc3545;">⚠️ Could not connect to AI service. Please check your network or try again later.</span>';
+                resp.innerHTML = '<span style="color:var(--red);">⚠️ Could not connect to AI service. Please check your network or try again later.</span>';
             }
 
             btn.disabled = false;
@@ -2169,7 +2280,7 @@ Keep the response practical and relevant to a Philippine university CCS computer
     <div class="modal-dialog modal-dialog-centered modal-xl">
         <div class="modal-content">
             <div class="modal-header border-0 pb-0">
-                <h5 class="modal-title" style="font-weight:700;color:#1a3a6b;">🪑 Sit-in Management</h5>
+                <h5 class="modal-title" style="font-weight:700;color:var(--navy);">🪑 Sit-in Management</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
             <div class="modal-body px-4 pb-3" style="max-height:85vh;overflow-y:auto;">
@@ -2178,7 +2289,7 @@ Keep the response practical and relevant to a Philippine university CCS computer
                 <div class="row g-3 mb-4">
                     <div class="col-6 col-md-3">
                         <div class="stat-card">
-                            <div class="stat-icon blue">👥</div>
+                            <div class="stat-icon-box navy">👥</div>
                             <div>
                                 <div class="stat-val"><?= number_format($total_students) ?></div>
                                 <div class="stat-lbl">Registered Students</div>
@@ -2187,7 +2298,7 @@ Keep the response practical and relevant to a Philippine university CCS computer
                     </div>
                     <div class="col-6 col-md-3">
                         <div class="stat-card">
-                            <div class="stat-icon purple">🪑</div>
+                            <div class="stat-icon-box navy">🪑</div>
                             <div>
                                 <div class="stat-val"><?= number_format($total_sitins) ?></div>
                                 <div class="stat-lbl">Total Sit-ins</div>
@@ -2196,7 +2307,7 @@ Keep the response practical and relevant to a Philippine university CCS computer
                     </div>
                     <div class="col-6 col-md-3">
                         <div class="stat-card">
-                            <div class="stat-icon gold">📅</div>
+                            <div class="stat-icon-box gold">📅</div>
                             <div>
                                 <div class="stat-val"><?= number_format($sitins_today) ?></div>
                                 <div class="stat-lbl">Sit-ins Today</div>
@@ -2205,7 +2316,7 @@ Keep the response practical and relevant to a Philippine university CCS computer
                     </div>
                     <div class="col-6 col-md-3">
                         <div class="stat-card">
-                            <div class="stat-icon" style="background:#e8fdf0;">🟢</div>
+                            <div class="stat-icon-box green">🟢</div>
                             <div>
                                 <div class="stat-val"><?= number_format($active_sitins) ?></div>
                                 <div class="stat-lbl">Unique Students Today</div>
@@ -2217,8 +2328,9 @@ Keep the response practical and relevant to a Philippine university CCS computer
                 <!-- ── Purpose + Lab Breakdowns ── -->
                 <div class="row g-3 mb-4">
                     <div class="col-md-6">
-                        <div class="panel-card">
-                            <h6>🎯 Sit-ins by Purpose</h6>
+                        <div class="section-card">
+                            <div class="section-card-head"><div class="section-card-title"><span>🎯</span> Sit-ins by Purpose</div></div>
+                            <div style="padding:14px 18px;">
                             <?php if (empty($purposeRows)): ?>
                                 <p class="text-muted mb-0" style="font-size:13px;">No sit-in records yet.</p>
                             <?php else:
@@ -2227,16 +2339,18 @@ Keep the response practical and relevant to a Philippine university CCS computer
                                     $pct = $maxPurpose > 0 ? round(($pr['cnt'] / $maxPurpose) * 100) : 0;
                             ?>
                                 <div class="breakdown-row">
-                                    <span style="min-width:130px;font-weight:600;color:#333;"><?= htmlspecialchars($pr['purpose']) ?></span>
-                                    <div class="breakdown-bar-wrap"><div class="breakdown-bar" style="width:<?= $pct ?>%"></div></div>
+                                    <span style="min-width:130px;font-weight:600;color:var(--text-primary);"><?= htmlspecialchars($pr['purpose']) ?></span>
+                                    <div class="breakdown-bar-bg"><div class="breakdown-bar-fill" style="width:<?= $pct ?>%"></div></div>
                                     <span class="breakdown-count"><?= $pr['cnt'] ?></span>
                                 </div>
                             <?php endforeach; endif; ?>
-                        </div>
+                            </div><!-- /padding -->
+                        </div><!-- /section-card -->
                     </div>
                     <div class="col-md-6">
-                        <div class="panel-card">
-                            <h6>🖥️ Sit-ins by Lab</h6>
+                        <div class="section-card">
+                            <div class="section-card-head"><div class="section-card-title"><span>🖥️</span> Sit-ins by Lab</div></div>
+                            <div style="padding:14px 18px;">
                             <?php if (empty($labRows)): ?>
                                 <p class="text-muted mb-0" style="font-size:13px;">No lab records yet.</p>
                             <?php else:
@@ -2245,12 +2359,13 @@ Keep the response practical and relevant to a Philippine university CCS computer
                                     $lpct = $maxLab > 0 ? round(($lr['cnt'] / $maxLab) * 100) : 0;
                             ?>
                                 <div class="breakdown-row">
-                                    <span style="min-width:90px;font-weight:600;color:#333;"><?= htmlspecialchars($lr['lab']) ?></span>
-                                    <div class="breakdown-bar-wrap"><div class="breakdown-bar" style="width:<?= $lpct ?>%;background:linear-gradient(to right,#1a3a6b,#1e6fbd);"></div></div>
+                                    <span style="min-width:90px;font-weight:600;color:var(--text-primary);"><?= htmlspecialchars($lr['lab']) ?></span>
+                                    <div class="breakdown-bar-bg"><div class="breakdown-bar-fill" style="width:<?= $lpct ?>%;background:var(--navy);"></div></div>
                                     <span class="breakdown-count"><?= $lr['cnt'] ?></span>
                                 </div>
                             <?php endforeach; endif; ?>
-                        </div>
+                            </div><!-- /padding -->
+                        </div><!-- /section-card -->
                     </div>
                 </div>
 
@@ -2276,12 +2391,12 @@ Keep the response practical and relevant to a Philippine university CCS computer
                                 <tr>
                                     <td>
                                         <div style="font-weight:600;"><?= htmlspecialchars($rs['first_name'] . ' ' . $rs['last_name']) ?></div>
-                                        <div style="font-size:11px;color:#888;"><?= htmlspecialchars($rs['id_number']) ?></div>
+                                        <div style="font-size:11px;color:var(--text-muted);"><?= htmlspecialchars($rs['id_number']) ?></div>
                                     </td>
                                     <td><span class="badge-course"><?= htmlspecialchars($rs['course']) ?></span></td>
                                     <td><?= htmlspecialchars($rs['purpose']) ?></td>
                                     <td><?= htmlspecialchars($rs['lab']) ?></td>
-                                    <td style="font-size:12px;color:#666;"><?= date('M d, g:i a', strtotime($rs['created_at'])) ?></td>
+                                    <td style="font-size:12px;color:var(--text-secondary);"><?= date('M d, g:i a', strtotime($rs['created_at'])) ?></td>
                                 </tr>
                                 <?php endforeach; ?>
                             </tbody>
@@ -2293,7 +2408,7 @@ Keep the response practical and relevant to a Philippine university CCS computer
                 <hr>
 
                 <!-- ── Record a New Sit-in ── -->
-                <h6 style="font-weight:700;color:#1a3a6b;margin-bottom:14px;">➕ Record New Sit-in</h6>
+                <h6 style="font-weight:700;color:var(--navy);margin-bottom:14px;">➕ Record New Sit-in</h6>
 
                 <!-- Student Search -->
                 <div class="mb-3">
@@ -2347,11 +2462,20 @@ Keep the response practical and relevant to a Philippine university CCS computer
                                 <input type="text" class="form-control" id="navSitinRemaining" disabled
                                        style="font-weight:700;text-align:center;">
                             </div>
+                            <div class="col-md-6">
+                                <label class="form-label" style="font-weight:600;">Computer Number <span style="color:var(--text-muted);font-weight:400;">(1–50)</span></label>
+                                <select class="form-control" name="pc_number" id="navSitinPC" required>
+                                    <option value="" disabled selected>-- Select Computer --</option>
+                                    <?php for ($i = 1; $i <= 50; $i++): ?>
+                                    <option value="<?= $i ?>">PC <?= $i ?></option>
+                                    <?php endfor; ?>
+                                </select>
+                            </div>
                         </div>
                         <div class="mt-3">
                             <button type="submit" class="btn btn-sitin" id="navSitinSubmitBtn">✅ Confirm Sit-in</button>
                             <div class="text-center mt-2" id="navSitinNoSessMsg"
-                                 style="display:none;color:#721c24;font-size:13px;font-weight:600;">
+                                 style="display:none;color:var(--red);font-size:13px;font-weight:600;">
                                 ⛔ This student has no remaining sessions and cannot sit in.
                             </div>
                         </div>
@@ -2374,7 +2498,7 @@ Keep the response practical and relevant to a Philippine university CCS computer
                 <h5 class="modal-title text-danger">🗑 Delete Student</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
-            <div class="modal-body" style="font-size:14px;color:#555;">
+            <div class="modal-body" style="font-size:14px;color:var(--text-secondary);">
                 Are you sure you want to permanently delete
                 <strong id="delStudentName"></strong>?
                 This action cannot be undone.
@@ -2395,13 +2519,13 @@ Keep the response practical and relevant to a Philippine university CCS computer
     <div class="modal-dialog modal-dialog-centered modal-sm">
         <div class="modal-content" style="border-top:4px solid #ffc107; border-radius:10px;">
             <div class="modal-header border-0 pb-0">
-                <h5 class="modal-title" style="color:#856404; font-weight:700;">🚪 End Sit-in Session</h5>
+                <h5 class="modal-title" style="color:var(--amber); font-weight:700;">🚪 End Sit-in Session</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
-            <div class="modal-body pt-2 pb-2" style="font-size:14px; color:#444; line-height:1.6;">
+            <div class="modal-body pt-2 pb-2" style="font-size:14px; color:var(--text-secondary); line-height:1.6;">
                 Are you sure you want to log out
                 <strong id="sitinLogoutName"></strong>?<br>
-                <span style="color:#dc3545; font-weight:600;">Their session will be deducted.</span>
+                <span style="color:var(--red); font-weight:600;">Their session will be deducted.</span>
             </div>
             <div class="modal-footer border-0 pt-0 gap-2">
                 <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
@@ -2419,13 +2543,13 @@ Keep the response practical and relevant to a Philippine university CCS computer
     <div class="modal-dialog modal-dialog-centered modal-sm">
         <div class="modal-content" style="border-top:4px solid #0d6efd; border-radius:10px;">
             <div class="modal-header border-0 pb-0">
-                <h5 class="modal-title" style="color:#0d6efd; font-weight:700;">🔄 Reset Session</h5>
+                <h5 class="modal-title" style="color:var(--navy); font-weight:700;">🔄 Reset Session</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
-            <div class="modal-body pt-2 pb-2" style="font-size:14px; color:#444; line-height:1.7;">
-                <div style="background:#e7f1ff;border-left:4px solid #0d6efd;border-radius:6px;padding:10px 14px;margin-bottom:12px;">
+            <div class="modal-body pt-2 pb-2" style="font-size:14px; color:var(--text-secondary); line-height:1.7;">
+                <div style="background:var(--off-white);border-left:4px solid var(--navy);border-radius:6px;padding:10px 14px;margin-bottom:12px;">
                     <strong id="resetStudentName"></strong><br>
-                    <span style="font-size:12px;color:#666;">Current sessions left: <strong id="resetCurrentSessions"></strong></span>
+                    <span style="font-size:12px;color:var(--text-secondary);">Current sessions left: <strong id="resetCurrentSessions"></strong></span>
                 </div>
                 This will reset the student's remaining sessions back to <strong>30</strong>.<br>
                 Are you sure you want to continue?
@@ -2446,7 +2570,7 @@ Keep the response practical and relevant to a Philippine university CCS computer
     <div class="modal-dialog modal-dialog-centered modal-lg">
         <div class="modal-content" style="border-top:4px solid #198754; border-radius:10px;">
             <div class="modal-header border-0 pb-0">
-                <h5 class="modal-title" style="color:#198754; font-weight:700;">➕ Add New Student</h5>
+                <h5 class="modal-title" style="color:var(--green); font-weight:700;">➕ Add New Student</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
             <form method="POST" action="admin_dashboard.php?tab=students">
@@ -2503,9 +2627,9 @@ Keep the response practical and relevant to a Philippine university CCS computer
                             <input type="password" class="form-control" name="as_password" placeholder="Min. 8 characters" required>
                         </div>
                         <div class="col-md-6">
-                            <label class="form-label" style="font-weight:600; color:#888;">Default Sessions</label>
+                            <label class="form-label" style="font-weight:600; color:var(--text-muted);">Default Sessions</label>
                             <input type="text" class="form-control" value="30 sessions" disabled
-                                   style="background:#f8f9fa;color:#888;">
+                                   style="background:var(--off-white);color:var(--text-muted);">
                         </div>
                     </div>
                 </div>
@@ -2525,8 +2649,15 @@ Keep the response practical and relevant to a Philippine university CCS computer
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 <script>
     // Video bg
-    const vid = document.getElementById('bgVideo');
-    vid.play().catch(() => { vid.muted = true; vid.play(); });
+    // ── Dark mode ─────────────────────────────────────────────────────────────
+    const darkToggle = document.getElementById('darkToggle');
+    if (localStorage.getItem('darkMode') === '1') { document.body.classList.add('dark-mode'); if(darkToggle) darkToggle.textContent = '☀️'; }
+    if (darkToggle) darkToggle.addEventListener('click', () => {
+        document.body.classList.toggle('dark-mode');
+        const on = document.body.classList.contains('dark-mode');
+        localStorage.setItem('darkMode', on ? '1' : '0');
+        darkToggle.textContent = on ? '☀️' : '🌙';
+    });
 
     // ── Delete Modal ──────────────────────────────────────────────────────────
     document.getElementById('deleteModal').addEventListener('show.bs.modal', function (e) {
@@ -2562,12 +2693,12 @@ Keep the response practical and relevant to a Philippine university CCS computer
         const q = document.getElementById('navSitinSearch').value.trim();
         if (q.length < 2) return;
         const resultsEl = document.getElementById('navSitinSearchResults');
-        resultsEl.innerHTML = '<div style="font-size:13px;color:#888;">Searching…</div>';
+        resultsEl.innerHTML = '<div style="font-size:13px;color:var(--text-muted);">Searching…</div>';
         fetch('admin_dashboard.php?sitin_ajax=1&q=' + encodeURIComponent(q))
             .then(r => r.json())
             .then(data => {
                 if (!data.length) {
-                    resultsEl.innerHTML = '<div style="font-size:13px;color:#c00;">No students found.</div>';
+                    resultsEl.innerHTML = '<div style="font-size:13px;color:var(--red);">No students found.</div>';
                     return;
                 }
                 resultsEl.innerHTML = data.map(s =>

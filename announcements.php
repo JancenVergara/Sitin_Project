@@ -14,6 +14,20 @@ $stmt = $pdo->prepare("SELECT * FROM students WHERE id = ?");
 $stmt->execute([$_SESSION['student_id']]);
 $student = $stmt->fetch();
 
+// ── Notification: Active sit-in ───────────────────────────────────────────────
+$activeSitin = null;
+if ($student) {
+    try {
+        $asSmt = $pdo->prepare("
+            SELECT id, purpose, lab, pc_number, created_at FROM sit_in_sessions
+            WHERE student_id = ? AND logged_out = 0
+            ORDER BY created_at DESC LIMIT 1
+        ");
+        $asSmt->execute([$student['id']]);
+        $activeSitin = $asSmt->fetch() ?: null;
+    } catch (PDOException $e) {}
+}
+
 // ── Fetch all announcements ─────────────────────────────────────────────────
 try {
     $cols     = $pdo->query("SHOW COLUMNS FROM announcements")->fetchAll(PDO::FETCH_COLUMN);
@@ -37,193 +51,113 @@ try {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Announcements - CCS Sit-in Monitoring System</title>
+    <title>Announcements — CCS Sit-in Monitoring System</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
-    <style>
-        body.announcements-page { background: transparent; }
-
-        .navbar {
-            position: relative;
-            z-index: 1050;
-        }
-        .navbar .dropdown-menu {
-            z-index: 1051;
-        }
-
-        .announcements-container {
-            background: rgba(255, 255, 255, 0.92);
-            backdrop-filter: blur(8px);
-            -webkit-backdrop-filter: blur(8px);
-            border-radius: 10px;
-            box-shadow: 0 2px 12px rgba(0,0,0,0.08);
-            padding: 30px;
-            border-top: 4px solid #6a0dad;
-        }
-
-        .announcements-header {
-            margin-bottom: 30px;
-            border-bottom: 2px solid #e4d0f7;
-            padding-bottom: 15px;
-        }
-
-        .announcements-header h1 {
-            color: #6a0dad;
-            font-weight: 700;
-            font-size: 28px;
-            margin: 0;
-        }
-
-        .announcements-header p {
-            color: #666;
-            font-size: 14px;
-            margin: 8px 0 0 0;
-        }
-
-        .announcement-card {
-            background: #f9f5ff;
-            border-left: 4px solid #6a0dad;
-            border-radius: 8px;
-            padding: 20px;
-            margin-bottom: 15px;
-            transition: all 0.3s ease;
-        }
-
-        .announcement-card:hover {
-            box-shadow: 0 4px 16px rgba(106, 13, 173, 0.15);
-            transform: translateY(-2px);
-        }
-
-        .announcement-author {
-            font-size: 12px;
-            font-weight: 700;
-            color: #6a0dad;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            margin-bottom: 8px;
-        }
-
-        .announcement-date {
-            font-size: 11px;
-            color: #999;
-            margin-left: 8px;
-        }
-
-        .announcement-content {
-            background: #fff;
-            border-radius: 6px;
-            padding: 15px;
-            font-size: 13.5px;
-            color: #333;
-            line-height: 1.7;
-            border: 1px solid #e4d0f7;
-        }
-
-        .empty-announcements {
-            text-align: center;
-            padding: 60px 20px;
-            color: #aaa;
-        }
-
-        .empty-announcements svg {
-            font-size: 60px;
-            margin-bottom: 15px;
-        }
-
-        .badge-new {
-            background: #dc3545;
-            color: #fff;
-            font-size: 11px;
-            font-weight: 700;
-            padding: 3px 8px;
-            border-radius: 20px;
-            margin-left: 8px;
-        }
-    </style>
 </head>
-<body class="announcements-page">
+<body>
 
-<!-- Video Background -->
-<video autoplay muted loop playsinline id="bgVideo">
-    <source src="https://motionbgs.com/media/997/windows-colorful-waves.1920x1080.mp4" type="video/mp4">
-</video>
-
-<nav class="navbar navbar-expand-lg">
-    <div class="container-fluid px-4">
-        <div class="navbar-logo">
+<nav class="navbar">
+    <div class="navbar-inner">
+        <div class="navbar-logos">
             <img src="images/ccs-logo.png" alt="CCS Logo">
+            <div class="navbar-v-divider"></div>
+            <img src="images/uc-logo.png" alt="UC Logo">
         </div>
-        <a class="navbar-brand" href="#">Announcements</a>
-        <div class="ms-auto d-flex gap-3 align-items-center">
-            <a class="nav-link" href="dashboard.php">Home</a>
-            <div class="nav-item dropdown">
-                <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown">Community</a>
-                <ul class="dropdown-menu">
-                    <li><a class="dropdown-item" href="forum.php">Forum</a></li>
-                    <li><a class="dropdown-item" href="announcements.php">Announcements</a></li>
-                </ul>
+        <div class="navbar-v-divider" style="margin:0 8px;"></div>
+        <span class="navbar-brand-text">CCS <span class="gold-text">Sit-in</span> Monitoring</span>
+        <div class="navbar-spacer"></div>
+        <a href="dashboard.php" class="nav-link-item">Home</a>
+        <div class="nav-item dropdown">
+            <a class="nav-link-item dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown">Community</a>
+            <ul class="dropdown-menu">
+                <li><a class="dropdown-item" href="forum.php">Forum</a></li>
+                <li><a class="dropdown-item" href="announcements.php">Announcements</a></li>
+            </ul>
+        </div>
+        <a href="editprofile.php" class="btn-nav-gold ms-1">✏️ Edit Profile</a>
+        <div class="nav-item dropdown ms-1">
+            <div class="nav-user-pill dropdown-toggle" role="button" data-bs-toggle="dropdown">
+                <div class="nav-user-avatar"><?= strtoupper(substr($student['first_name'],0,1).substr($student['last_name'],0,1)) ?></div>
+                <?= htmlspecialchars($student['first_name']) ?>
             </div>
-            <a class="nav-link" href="dashboard.php">About</a>
-            <a href="editprofile.php" class="btn btn-edit-profile btn-sm">✏️ Edit Profile</a>
-            <div class="nav-item dropdown">
-                <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown">
-                    👤 <?= htmlspecialchars($student['first_name'] . ' ' . $student['last_name']) ?>
-                </a>
-                <ul class="dropdown-menu dropdown-menu-end">
-                    <li><a class="dropdown-item" href="student_logout.php" style="color:#dc3545;font-weight:600;">🚪 Logout</a></li>
-                </ul>
-            </div>
+            <ul class="dropdown-menu dropdown-menu-end">
+                <?php if ($activeSitin): ?>
+                    <li><a class="dropdown-item text-danger" href="#" id="logoutBtn"
+                           data-bs-toggle="modal" data-bs-target="#logoutWarningModal">🚪 Logout</a></li>
+                <?php else: ?>
+                    <li><a class="dropdown-item text-danger" href="student_logout.php">🚪 Logout</a></li>
+                <?php endif; ?>
+            </ul>
         </div>
     </div>
 </nav>
 
-<div class="container-fluid px-4 mt-4 mb-5" style="position:relative;z-index:2; max-width:900px;">
+<div style="max-width:860px;margin:0 auto;padding:28px 24px 64px;">
 
-    <!-- ── Announcements Header ── -->
-    <div class="announcements-header">
+    <div class="page-header">
         <h1>📢 Announcements</h1>
         <p>Stay updated with the latest news and updates from CCS</p>
     </div>
 
-    <!-- ── Announcements List ── -->
     <?php if (empty($announcements)): ?>
-        <div class="empty-announcements">
-            <div>📭</div>
+        <div style="text-align:center;padding:60px 20px;color:var(--text-muted);">
+            <div style="font-size:40px;margin-bottom:12px;">📭</div>
             <p>No announcements yet. Check back later!</p>
         </div>
     <?php else: ?>
         <?php foreach ($announcements as $index => $ann): ?>
-        <div class="announcement-card">
-            <div style="margin-bottom: 12px;">
-                <span class="announcement-author">
-                    📌 <?= htmlspecialchars($ann['author'] ?? 'CCS Admin') ?>
-                </span>
-                <span class="announcement-date">
-                    <?= htmlspecialchars(
-                        !empty($ann['created_at'])
-                            ? date('M d, Y g:i a', strtotime($ann['created_at']))
-                            : ''
-                    ) ?>
-                </span>
+        <div class="ann-page-card">
+            <div style="margin-bottom:10px;display:flex;align-items:center;flex-wrap:wrap;gap:4px;">
+                <span class="ann-page-author">📌 <?= htmlspecialchars($ann['author'] ?? 'CCS Admin') ?></span>
+                <span class="ann-page-date"><?= htmlspecialchars(!empty($ann['created_at']) ? date('M d, Y g:i a', strtotime($ann['created_at'])) : '') ?></span>
                 <?php if ($index === 0): ?>
-                <span class="badge-new">NEW</span>
+                <span class="badge-pill badge-red" style="margin-left:4px;">NEW</span>
                 <?php endif; ?>
             </div>
-            <div class="announcement-content">
+            <div class="ann-page-body">
                 <?= nl2br(htmlspecialchars($ann['content'] ?? '')) ?>
             </div>
         </div>
         <?php endforeach; ?>
     <?php endif; ?>
-
 </div>
 
+<!-- ══ Logout Warning Modal (shown only when student is sitting in) ══ -->
+<?php if ($activeSitin): ?>
+<div class="modal fade" id="logoutWarningModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-sm">
+        <div class="modal-content" style="border-top: 4px solid var(--red); border-radius: 10px;">
+            <div class="modal-header border-0 pb-0">
+                <h5 class="modal-title" style="color:var(--red); font-weight:700;">
+                    ⚠️ You're Still Sitting In!
+                </h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body pt-2 pb-2" style="font-size:14px; color:var(--text-secondary); line-height:1.6;">
+                <div style="background:var(--amber-bg); border-left:4px solid var(--amber); border-radius:6px; padding:10px 14px; margin-bottom:12px;">
+                    🟢 <strong><?= htmlspecialchars($activeSitin['lab']) ?></strong>
+                    &nbsp;·&nbsp; <?= htmlspecialchars($activeSitin['purpose']) ?><br>
+                    <span style="font-size:12px; color:var(--text-muted);">
+                        Started at <?= date('g:i a', strtotime($activeSitin['created_at'])) ?>
+                    </span>
+                </div>
+                Are you sure you want to log out? You're still sitting-in.<br>
+                <strong style="color:var(--red);">Once you log out, your session will be deducted.</strong>
+            </div>
+            <div class="modal-footer border-0 pt-0 gap-2">
+                <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">
+                    Cancel
+                </button>
+                <a href="student_logout.php" class="btn btn-danger btn-sm">
+                    Yes, Log Out &amp; End Session
+                </a>
+            </div>
+        </div>
+    </div>
+</div>
+<?php endif; ?>
+
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-<script>
-    const vid = document.getElementById('bgVideo');
-    vid.play().catch(() => { vid.muted = true; vid.play(); });
-
-</script>
-
 </body>
 </html>
